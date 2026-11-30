@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { responses } from "../src/fixtures";
 import {
   ProposalView, Quote, DecisionRequest, CaptureSourceRequest, ExtractionResponse,
-  BatchAcceptResponse, LogEntry, StateView, Availability, ProposalStatus, BlockCode,
+  BatchAcceptResponse, LogEntry, SourceSummary, SourceView, ApiError, Routes, ResponseSchemas, StateView, Availability, ProposalStatus, BlockCode,
 } from "../src/index";
 
 const h = "a".repeat(64);
@@ -105,5 +105,30 @@ describe("0.4.0", () => {
   it("estado 'undone' e código 'not_found' existem", () => {
     expect(ProposalStatus.safeParse("undone").success).toBe(true);
     expect(BlockCode.safeParse("not_found").success).toBe(true);
+  });
+});
+
+describe("0.5.0: fontes e versões", () => {
+  const sum = { id: "s2", name: "ata.txt", contentHash: h, version: 2, previousSourceId: "s1" };
+  it("SourceSummary não leva texto (esse pede-se em getSource)", () => {
+    expect(SourceSummary.safeParse(sum).success).toBe(true);
+    expect(SourceSummary.safeParse({ ...sum, text: "x" }).success).toBe(false);
+  });
+  it("version começa em 1 e é inteiro", () => {
+    expect(SourceSummary.safeParse({ ...sum, version: 0 }).success).toBe(false);
+    expect(SourceSummary.safeParse({ ...sum, version: 1.5 }).success).toBe(false);
+  });
+  it("SourceView continua a aceitar fontes sem versão (compatível com 0.4.0)", () => {
+    expect(SourceView.safeParse({ id: "s1", name: "a", text: "t", contentHash: h }).success).toBe(true);
+    expect(SourceView.safeParse({ id: "s2", name: "a", text: "t", contentHash: h, version: 2, previousSourceId: "s1" }).success).toBe(true);
+  });
+  it("captura como versão nova usa previousSourceId", () => {
+    expect(CaptureSourceRequest.safeParse({ name: "a", text: "t", previousSourceId: "s1" }).success).toBe(true);
+  });
+  it("erro not_latest_version existe e a rota listSources também", () => {
+    expect(ApiError.safeParse({ code: "not_latest_version", message: "só a versão mais recente pode ter versão nova" }).success).toBe(true);
+    expect(Routes.listSources).toBe("GET /projects/:projectId/sources");
+    expect(ResponseSchemas.sources.safeParse([sum]).success).toBe(true);
+    expect(ResponseSchemas.sources.safeParse([{ ...sum, text: "x" }]).success).toBe(false);
   });
 });

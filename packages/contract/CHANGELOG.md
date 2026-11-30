@@ -1,4 +1,10 @@
 # Changelog do @sift/contract
+## 0.5.0 (compatível com 0.4.0: só campos opcionais e uma rota nova)
+- Nova rota `listSources` (`GET /projects/:projectId/sources`) com `ResponseSchemas.sources` = `SourceSummary[]` (sem texto).
+- `SourceView` e `SourceSummary`: `version` (inteiro ≥ 1) e `previousSourceId` opcionais.
+- `CaptureSourceRequest.previousSourceId` opcional: captura como versão nova de uma fonte; a anterior fica intacta.
+- `ApiError.code`: novo `not_latest_version` (só a versão mais recente da cadeia pode ter versão nova).
+- Não inclui ainda editar/arquivar/substituir itens aceites nem relações tipadas: vêm no 0.6.0, depois de o Claude 2 responder às perguntas da rodada 5.
 ## 0.4.0
 - ProposalStatus: `undone` (aceite e depois desfeita). BlockCode: `not_found` (id de lote inexistente).
 - ExtractionError.code: `schema_unsupported`, `cost_cap_exceeded`, `aborted`.

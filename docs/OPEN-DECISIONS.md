@@ -335,3 +335,46 @@ Decisões do Claude 2. **[C3]** = interessa à interface; **[Osvaldo]** = escolh
      Nunca se imprime a chave; sem `temperature`.
 7. **Não provado:** `vite-node` (só corri o arranque com `tsx` no meu ambiente); Windows/Git Bash (sinais, `fetch`);
    modo `kimi` só com transporte simulado (nenhuma chamada real, K3 continua por confirmar no K9).
+
+## 11. Rodada 5: fontes e versões (contrato 0.5.0) e respostas para o 0.6.0
+### 11.1 Decisões da Parte A (implementadas)
+1. **Idempotência da captura com `previousSourceId`:** a chave é **(anterior, hash do texto NFC, nome)**, avaliada DENTRO da
+   fila do projeto e ANTES da regra da mais recente. Repetir o pedido devolve a versão já criada (**200**, mesma fonte;
+   a primeira vez dá 201), sem fonte nova, sem entrada na auditoria, sem versão nova no núcleo. Repetir depois de já existir
+   a versão seguinte continua a devolver a mesma (não vira `not_latest_version`). Mesmo conteúdo com outro nome, ou
+   conteúdo diferente, não é repetição: `not_latest_version`. **Postgres 1b:** índice único em
+   `(project, previous_source_id, content_hash, name)` e a verificação "ninguém tem esta como anterior" na mesma transação.
+   Captura SEM `previousSourceId` continua sem chave (duas capturas iguais dão duas fontes, como antes).
+2. **A ligação anterior→versão vive no armazém da API (`SourceRecord.version/previousSourceId`), não no log do núcleo.** O item
+   `source` do schema `research@1` tem campos fixos; acrescentar `previousSourceId` obrigaria a mudar o schema (e a versão
+   dele). Custo: a cadeia de versões não se reconstrói só do log do núcleo. Se o Claude 1 quiser a ligação no log (por
+   exemplo para o critério 20 do 0.6.0), proponho `research@2` com o campo; diz-me.
+3. **Texto novo igual ao da anterior é aceite** (uma versão sem diferenças); não há código no contrato para o recusar.
+4. **`listSources`** devolve por ordem de captura, sem `text`; projeto vazio = `[]`. `version` é sempre devolvida (o contrato a
+   deixa opcional; os fixtures do contrato têm `source` sem `version`, o teste de conformidade tolera as duas).
+5. **Anterior inexistente:** 404 `not_found`; nada é escrito (testado: lista, auditoria e versão do núcleo iguais).
+
+### 11.2 Parte B: respostas antes de codar o 0.6.0 (sem código; estimativas, nada medido)
+Tamanhos: **S** = uma rodada pequena; **M** = uma rodada; **L** = mais de uma. Contam código + testes + mutações.
+
+**1. O núcleo já suporta editar, arquivar e substituir um item ACEITE?** Sim, com as operações que já tem. Falta API, contrato e pipeline.
+| Caso | No núcleo hoje | Novo | Custo |
+|---|---|---|---|
+| Corrigir | `update_item` (`content`, com `before` para conflito); a evidência antiga fica (`evidence` só acrescenta); uma entrada no log | rota `editItem`; `canEdit`; suporte `unchecked` DERIVADO (item cujo conteúdo mudou depois da criação); `no_change`/`empty_text` | S-M |
+| Arquivar | `retire` (`retired`, `reason`), reversível por `retired:false` | rota `archiveItem`; `canArchive`; recusa com a lista dos afetados (`relation_touches_adopted` hoje não diz quais); filtro `includeArchived` | S |
+| Substituir | UM change atómico com 3 operações: `create_item` (novo, com a citação nova) + `create_relation supersedes` (já existe em `research@1`: `sameType`, impacto alto) + `retire` do antigo | proposta `supersede` na API e na elegibilidade (código de bloqueio próprio); o pipeline recebe os itens aceites da fonte anterior e devolve `supersedes: itemId` | M-L |
+| Desfazer substituir | `compensate` já inverte as 3 operações numa só entrada (reativa o antigo, aposenta a relação e o novo) se nada os tocou depois | testes ponta a ponta | S |
+O que NÃO existe: o estado `superseded` (em `research@1` o `claim` só tem `provisional|active`). **Proposta:** não criar o estado; "substituído" = item aposentado COM uma relação `supersedes` ativa a apontar para ele, e "arquivado" = aposentado SEM ela (derivado na vista, nunca guardado). Se preferires estado explícito: `research@2` e um mecanismo de migração (o campo `migrations` existe mas está reservado e vazio): M extra. O critério 7 ("UMA entrada") já é garantido por o change ser atómico. Critério 4/9 (frase desapareceu → arquivar) faz-se POR CÓDIGO, sem modelo: para cada item aceite com citação na fonte N, se a citação já não se encontra no texto da N+1, propõe-se arquivar (M, depende da cadeia de versões já feita). Critério 20 (propriedade): o núcleo já tem a propriedade "estado = dobra do log"; é estendê-la às novas sequências (S).
+
+**2. `supersede`: proposta, relação, ou os dois?** Os dois, como recomendas. A proposta é o que se decide (um change com as 3 operações, impacto alto: nunca entra em lote). A relação `supersedes` é o que se guarda (já existe, com `basedOn` obrigatório `from` e `to`). O estado "substituído" sai da relação, não de um campo.
+
+**3. Histórico em grafo (ramos "E se?" e merge).** Estimativa, sem implementar. Cada entrada do log tem hoje um `prevHash`; `reconstruct` dobra por `version` sequencial; a obsolescência compara `lastVersion > baseVersion`. Um ramo pode ser **outra cadeia linear** com ponteiro para o ponto de bifurcação (hash da entrada pai), e o merge **uma entrada normal** na cadeia de destino com um campo opcional `mergedFrom {ramo, hashDaCabeça}` (dois pais). O merge repete as mudanças do ramo sobre o destino com `baseVersion` = bifurcação; os conflitos são as `staleReasons` que já existem. **Hashes:** `canonicalize` omite campos `undefined`, logo entradas lineares existentes mantêm o mesmo hash (o `golden-hashes.test` vigia); só entradas novas levam o campo. **Impacto:** núcleo M (registo de ramos, verificação de cadeia a partir do ponto de bifurcação, repetição das mudanças); armazém/Postgres M (`branch_id`, versões por ramo); API e interface L (todas as rotas ganham ramo). **Risco:** desfazer e "versão" deixam de ser globais. **Recomendo** começar por "E se?" como ramo descartável (nunca se funde: adotar = repetir as mudanças no principal), que cobre o caso principal sem merge de dois pais.
+
+**4. Contexto do Project Atlas** (cada ponto precisa de decisão tua e do Claude 1 antes de código):
+- **Relações tipadas.** O vocabulário é dado do schema, e o contrato já trata `StateRelation.kind` como texto livre (0.3.0), por isso o CONTRATO não muda. `research@1` já tem `supersedes`, `challenges` (com `contradicts`), `supports`, `affects`. Acrescentar `tensions`, `blocks`, `reinforces`, `depends_on` é um `research@2` (cada um com os seus extremos, impacto e base; "tensão" separada de "contradição" por ser outro tipo). Só vale para projetos NOVOS até existir migração de schema (reservada, não implementada): M.
+- **Valores com validade no tempo.** O núcleo tem atributos `number` e `datetime`. Proposta: tipo de item `value` com `subject`, `amount`, `unit`, `validFrom`, `validTo`; os dois preços do exemplo são dois itens ativos de janelas que não se sobrepõem. Sobreposição de janelas no mesmo `subject` detetada POR CÓDIGO e mostrada como conflito. Os números e as datas só entram se o código os reencontrar na citação (analisador estrito; formatos `0,02` e `0.02` são o ponto frágil). M.
+- **Condição de risco atingida.** O modelo só extrai o limiar (`metric`, `operator`, `threshold`) e a observação (`metric`, `value`, `at`) com citações; "atingida" é função PURA do núcleo, resultado derivado e nunca gravado como afirmação do modelo. S-M.
+- **Aprovação de uma aresta.** Já temos o mecanismo: uma aresta é uma relação, proposta pelo modelo e aceite por uma pessoa (o `LogEntry` guarda `appliedBy` humano, política ou sistema). Proposta: o cálculo de impacto percorre SÓ arestas cujo `appliedBy` é humano e que não são `accept_provisional`; aresta só proposta, aceite por política ou provisória NÃO conta. Aresta criada por humano conta. O resultado diz quantas arestas ficaram de fora e quais. S-M.
+- **Itens derivados (contas).** O contrato exige uma citação por item; uma conta não tem frase própria. Proposta de desenho: item `derived` com `inputs` (relação `derived_from`, hoje só vai para `note`/`source`: pede alargar) e `formula` numa gramática mínima avaliada POR CÓDIGO (sem `eval`); o resultado nunca vem do modelo. A "evidência" é herdada: as citações das entradas, cada uma aprovada por uma pessoa. A regra do contrato passaria a "citação própria OU `derived` com todas as entradas aprovadas e citadas", e cada entrada é um alvo tocado pelo item, logo mudar uma entrada torna a conta obsoleta pelo mecanismo `stale` que já existe. **[C1]** isto pede mudança em `checkProposalInvariants` e em `ProposalView` (campo `derivedFrom`). M-L.
+
+**Ordem que sugiro para o 0.6.0:** (1) arquivar e corrigir (S-M, sem schema novo); (2) substituir + arquivar por desaparecimento da frase; (3) só depois, o que mexe no schema (`research@2`: relações, valores com validade, derivados). Ramos/merge ficam depois de tudo.

@@ -6,7 +6,7 @@ import { extractFromSource, sourceCreationOp, type ExtractError, type ModelParam
 import {
   BatchAcceptRequest, CaptureSourceRequest, CaptureSourceResponse, DecisionRequest, ExtractionResponse, ProposalView,
   ResponseSchemas, Routes, StartExtractionRequest,
-  StateView, type BlockCode, type LogEntry as LogEntryView, type SourceView,
+  StateView, type BlockCode, type LogEntry as LogEntryView, type SourceSummary, type SourceView,
 } from '@sift/contract';
 import {
   HttpError, ResponseInvalid, compileRoutes, fail, makeEmitter, matchRoute, parseBody,
@@ -93,10 +93,16 @@ export function createApi(deps: ApiDeps): Api {
     const text = await ps.getContent(rec.contentHash);
     if (text === undefined) throw fail('internal', 'erro interno');
     return {
-      id: rec.id, name: rec.name, text, contentHash: rec.contentHash,
-      ...(rec.capturedAt !== undefined ? { capturedAt: rec.capturedAt } : {}),
+      ...sourceSummary(rec), text,
     };
   };
+  /** Linha da lista de fontes: nunca leva o texto. */
+  const sourceSummary = (rec: SourceRecord): SourceSummary => ({
+    id: rec.id, name: rec.name, contentHash: rec.contentHash,
+    ...(rec.capturedAt !== undefined ? { capturedAt: rec.capturedAt } : {}),
+    version: rec.version,
+    ...(rec.previousSourceId !== undefined ? { previousSourceId: rec.previousSourceId } : {}),
+  });
 
   const captureSource: Handler = async ({ req, params, ps }) => {
     const body = parseBody<typeof CaptureSourceRequest._output>(CaptureSourceRequest, readBody(req));
@@ -108,7 +114,23 @@ export function createApi(deps: ApiDeps): Api {
     const text = normalizeText(body.text);
     if (text.trim() === '') throw fail('invalid_request', 'pedido inválido: text: vazio');
     return locked(params.projectId!, async () => {
-      const contentHash = await ps.putContent(text);
+      // Tudo o que decide a versão é lido DENTRO da fila: duas capturas sobre a mesma fonte nunca decidem em paralelo.
+      const all = await ps.listSources();
+      const contentHash = TEXT_KIND.hashOf(text);
+      let version = 1;
+      if (body.previousSourceId !== undefined) {
+        const prev = all.find((s) => s.id === body.previousSourceId);
+        if (prev === undefined) throw fail('not_found', 'fonte anterior não encontrada');
+        // Idempotência: o mesmo pedido (anterior + conteúdo + nome) devolve a versão que já criou, sem acrescentar nada.
+        const again = all.find((s) => s.previousSourceId === prev.id && s.contentHash === contentHash && s.name === body.name);
+        if (again !== undefined) return emitter.emit(CaptureSourceResponse, { source: await sourceView(ps, again) }, [], 200);
+        // Só a versão MAIS RECENTE da cadeia (a que nenhuma outra tem como anterior) aceita versão nova.
+        if (all.some((s) => s.previousSourceId === prev.id)) {
+          throw fail('not_latest_version', 'só a versão mais recente desta fonte pode ter uma versão nova');
+        }
+        version = prev.version + 1;
+      }
+      await ps.putContent(text);
       const id = deps.ids.next();
       const draft: ChangeDraft = {
         id: deps.ids.next() as ChangeId, projectId: ps.projectId, baseVersion: (await ps.state()).version,
@@ -138,11 +160,18 @@ export function createApi(deps: ApiDeps): Api {
         ...(body.originLabel !== undefined ? { originLabel: body.originLabel } : {}),
         ...(body.capturedAt !== undefined ? { capturedAt: body.capturedAt } : {}),
         createdAt: deps.clock.now(),
+        version,
+        ...(body.previousSourceId !== undefined ? { previousSourceId: body.previousSourceId } : {}),
       };
       await ps.saveSource(rec);
       await ps.appendAudit({ action: 'capture_source', targetId: id, coreVersion: out.version });
       return emitter.emit(CaptureSourceResponse, { source: await sourceView(ps, rec) }, [], 201);
     });
+  };
+
+  const listSources: Handler = async ({ ps }) => {
+    const all = await ps.listSources();
+    return emitter.emit(ResponseSchemas.sources, all.map(sourceSummary), []);
   };
 
   const getSource: Handler = async ({ params, ps }) => {
@@ -387,7 +416,7 @@ export function createApi(deps: ApiDeps): Api {
 
   /** Uma entrada por rota do contrato. O tipo `Record<keyof Routes, ...>` faz o compilador exigir todas, e só elas. */
   const handlers: Record<keyof typeof Routes, Handler> = {
-    captureSource, getSource, startExtraction, listProposals, getState, getLog,
+    captureSource, listSources, getSource, startExtraction, listProposals, getState, getLog,
     decide, batchAccept, undo,
   };
 

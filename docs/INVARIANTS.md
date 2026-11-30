@@ -169,3 +169,9 @@ Um change é stale se algum **alvo tocado** (item atualizado/aposentado ou extre
 - O modo `kimi` só arranca com chave e tetos de custo; o teto é aplicado por um `CostGuard` do servidor; a chave nunca sai em
   registos, respostas, mensagens de configuração nem no resumo do arranque.
 - O servidor só escuta em 127.0.0.1; CORS fechado por omissão e sem `*`.
+
+## API, rodada 5 (contrato 0.5.0)
+- Versão de fonte: `version` = anterior + 1; só a versão mais recente da cadeia aceita versão nova (409 `not_latest_version`); a anterior nunca muda.
+- A decisão da versão (anterior existe, é a mais recente, repetição) é tomada DENTRO da fila do projeto; duas capturas sobre a mesma anterior: exatamente uma passa.
+- Repetir o mesmo pedido de captura (anterior + hash do texto + nome) não cria fonte, não escreve no núcleo nem na auditoria.
+- `listSources`: ordem de captura, nunca com `text`.

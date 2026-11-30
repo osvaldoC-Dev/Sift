@@ -87,6 +87,19 @@ export const SourceView = z
     text: z.string(), // texto exato guardado (instantâneo); os offsets das citações referem-se a ele
     contentHash: Hash,
     capturedAt: Iso.optional(), // não verificado, nunca entra na lógica
+    version: z.number().int().min(1).optional(), // 1 = primeira captura; N+1 = versão nova de uma fonte anterior
+    previousSourceId: Id.optional(), // fonte de que esta é versão nova (a antiga fica intacta)
+  })
+  .strict();
+/** Linha da lista de fontes: o mesmo que SourceView, sem o texto (que se pede em `getSource`). */
+export const SourceSummary = z
+  .object({
+    id: Id,
+    name: z.string().min(1),
+    contentHash: Hash,
+    capturedAt: Iso.optional(),
+    version: z.number().int().min(1).optional(),
+    previousSourceId: Id.optional(),
   })
   .strict();
 
@@ -123,6 +136,7 @@ export const CaptureSourceRequest = z
     originLabel: z.string().max(200).optional(),
     originRunId: Id.optional(), // obrigatório quando originType = ai
     capturedAt: Iso.optional(),
+    previousSourceId: Id.optional(), // captura como versão nova de uma fonte existente (a mais recente da cadeia)
   })
   .strict()
   .superRefine((r, ctx) => {
@@ -173,7 +187,7 @@ export const UndoResponse = z.object({ proposal: ProposalView.nullable(), log: L
 
 export const ApiError = z
   .object({
-    code: z.enum(["not_found", "invalid_request", "not_allowed", "stale", "conflict", "internal"]),
+    code: z.enum(["not_found", "invalid_request", "not_allowed", "stale", "conflict", "not_latest_version", "internal"]),
     message: z.string(),
     block: BlockCode.optional(), // presente quando code = not_allowed
   })
@@ -182,6 +196,7 @@ export const ApiError = z
 /** Rotas (para o servidor e para o cliente falso usarem os mesmos nomes). */
 export const Routes = {
   captureSource: "POST /projects/:projectId/sources",
+  listSources: "GET /projects/:projectId/sources",
   getSource: "GET /projects/:projectId/sources/:sourceId",
   startExtraction: "POST /projects/:projectId/extractions",
   listProposals: "GET /projects/:projectId/proposals?status=pending|accepted|rejected",
@@ -197,18 +212,20 @@ export type Support = z.infer<typeof Support>;
 export type BlockCode = z.infer<typeof BlockCode>;
 export type ProposalView = z.infer<typeof ProposalView>;
 export type SourceView = z.infer<typeof SourceView>;
+export type SourceSummary = z.infer<typeof SourceSummary>;
 export type StateView = z.infer<typeof StateView>;
 export type LogEntry = z.infer<typeof LogEntry>;
 export type DecisionRequest = z.infer<typeof DecisionRequest>;
 export type ExtractionResponse = z.infer<typeof ExtractionResponse>;
 
 /** Versão do contrato. Mudanças compatíveis (campos opcionais novos) sobem a minor; quebras sobem a major. */
-export const CONTRACT_VERSION = "0.4.0";
+export const CONTRACT_VERSION = "0.5.0";
 
 /** Schema de resposta de cada rota (para a API e o cliente validarem do mesmo modo). */
 export const ResponseSchemas = {
   captureSource: CaptureSourceResponse,
   getSource: CaptureSourceResponse,
+  sources: z.array(SourceSummary),
   proposals: z.array(ProposalView),
   extraction: ExtractionResponse,
   decision: DecisionResponse,

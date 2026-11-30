@@ -25,7 +25,7 @@ describe('Store: conformidade da interface', () => {
     const h = await a.putContent('só no projeto um');
     expect(await a.getContent(h)).toBe('só no projeto um');
     expect(await b.getContent(h)).toBeUndefined();
-    await a.saveSource({ id: 's1', name: 'x', contentHash: h, originType: 'human', createdAt: 't' });
+    await a.saveSource({ id: 's1', name: 'x', contentHash: h, originType: 'human', createdAt: 't', version: 1 });
     expect(await b.getSource('s1')).toBeUndefined();
   });
 
@@ -42,7 +42,7 @@ describe('Store: conformidade da interface', () => {
   it('fontes: ida e volta por id e por hash; devolve cópias (mudar o retorno não muda o armazém)', async () => {
     const ps = (await setup().project('p1'))!;
     const h = await ps.putContent('texto');
-    await ps.saveSource({ id: 's1', name: 'ata', contentHash: h, originType: 'human', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z', createdAt: 't' });
+    await ps.saveSource({ id: 's1', name: 'ata', contentHash: h, originType: 'human', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z', createdAt: 't', version: 1 });
     const got = (await ps.getSource('s1'))!;
     expect(got).toMatchObject({ name: 'ata', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z' });
     got.name = 'mudado';

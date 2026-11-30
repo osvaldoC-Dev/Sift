@@ -44,6 +44,9 @@ export class MemoryProjectStore implements ProjectStore {
     const r = this.sources.get(id);
     return r ? { ...r } : undefined;
   }
+  async listSources(): Promise<readonly SourceRecord[]> {
+    return [...this.sources.values()].map((r) => ({ ...r }));
+  }
   async sourceByHash(hash: Hash): Promise<SourceRecord | undefined> {
     const r = this.byHash.get(hash);
     return r ? { ...r } : undefined;

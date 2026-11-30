@@ -129,6 +129,17 @@ describe('sequência por HTTP real (porta livre), cada resposta validada com Res
     valid('captureSource', cap.json);
     const sid = cap.json.source.id as string;
     valid('getSource', (await http(base, 'GET', `${P}/sources/${sid}`)).json);
+    // 0.5.0: lista de fontes e versão nova por HTTP real; conflito tipado com o status 409
+    const ver2 = await http(base, 'POST', `${P}/sources`, { name: 'ata.txt', text: `${text}\n\nMais uma frase aqui.`, previousSourceId: sid });
+    expect(ver2.status).toBe(201);
+    valid('captureSource', ver2.json);
+    expect(ver2.json.source).toMatchObject({ version: 2, previousSourceId: sid });
+    const stale = await http(base, 'POST', `${P}/sources`, { name: 'ata.txt', text: 'outra', previousSourceId: sid });
+    expect(stale.status).toBe(409);
+    expect(stale.json.code).toBe('not_latest_version');
+    const srcs = await http(base, 'GET', `${P}/sources`);
+    valid('sources', srcs.json);
+    expect((srcs.json as { id: string; version: number; text?: string }[]).map((x) => [x.version, 'text' in x])).toEqual([[1, false], [2, false]]);
 
     const ex = await http(base, 'POST', `${P}/extractions`, { sourceId: sid });
     expect(ex.status).toBe(200);
@@ -171,7 +182,7 @@ describe('sequência por HTTP real (porta livre), cada resposta validada com Res
     const lg = await http(base, 'GET', `${P}/log`);
     valid('log', lg.json);
     expect((lg.json as { action: string }[]).map((e) => e.action)).toEqual([
-      'capture_source', 'propose', 'propose', 'propose', 'propose', 'accept', 'accept_batch', 'undo',
+      'capture_source', 'capture_source', 'propose', 'propose', 'propose', 'propose', 'accept', 'accept_batch', 'undo',
     ]);
 
     const missing = await http(base, 'GET', '/projects/nao-existe/state');
