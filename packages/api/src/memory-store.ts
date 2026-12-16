@@ -37,12 +37,23 @@ export class MemoryProjectStore implements ProjectStore {
   }
 
   async saveSource(rec: SourceRecord): Promise<void> {
+    // Índice único (previous_source_id, content_hash, name) por projeto: duas versões iguais do mesmo pedido nunca coexistem.
+    if (rec.previousSourceId !== undefined) {
+      for (const o of this.sources.values()) {
+        if (o.id !== rec.id && o.previousSourceId === rec.previousSourceId && o.contentHash === rec.contentHash && o.name === rec.name) {
+          throw new Error('unique_violation: (previousSourceId, contentHash, name)');
+        }
+      }
+    }
     this.sources.set(rec.id, { ...rec });
     this.byHash.set(rec.contentHash, { ...rec });
   }
   async getSource(id: string): Promise<SourceRecord | undefined> {
     const r = this.sources.get(id);
     return r ? { ...r } : undefined;
+  }
+  async listSources(): Promise<readonly SourceRecord[]> {
+    return [...this.sources.values()].map((r) => ({ ...r }));
   }
   async sourceByHash(hash: Hash): Promise<SourceRecord | undefined> {
     const r = this.byHash.get(hash);

@@ -11,6 +11,12 @@ export interface Prices {
 export const KIMI_K3_PRICES: Prices = { inputUsdPerM: 3, cachedInputUsdPerM: 0.3, outputUsdPerM: 15 };
 
 /**
+ * Modelo LOCAL (Ollama): custo 0 por não haver preço. Isto NÃO é «sem teto»: `CostGuard` continua a exigir `maxUsd` e
+ * `maxTotalTokens`, e o teto de TOKENS corta a execução (o de dólares nunca dispara com preço 0).
+ */
+export const LOCAL_PRICES: Prices = { inputUsdPerM: 0, cachedInputUsdPerM: 0, outputUsdPerM: 0 };
+
+/**
  * Teto de custo de UMA execução. Os dois valores são obrigatórios: sem teto configurado nada corre.
  * Os tokens de raciocínio contam como saída (já vêm em `outputTokens`).
  */

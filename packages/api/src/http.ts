@@ -25,7 +25,7 @@ type ApiErrorBody = ReturnType<typeof ApiError.parse>;
 export type ApiErrorCode = ApiErrorBody['code'];
 
 export const STATUS_OF: Record<ApiErrorCode, number> = {
-  not_found: 404, invalid_request: 400, not_allowed: 409, stale: 409, conflict: 409, internal: 500,
+  not_found: 404, invalid_request: 400, not_allowed: 409, stale: 409, conflict: 409, not_latest_version: 409, internal: 500,
 };
 
 /** Erro que vira resposta `ApiError`. Nunca carrega pilha nem texto de fonte. */

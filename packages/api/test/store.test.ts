@@ -25,7 +25,7 @@ describe('Store: conformidade da interface', () => {
     const h = await a.putContent('só no projeto um');
     expect(await a.getContent(h)).toBe('só no projeto um');
     expect(await b.getContent(h)).toBeUndefined();
-    await a.saveSource({ id: 's1', name: 'x', contentHash: h, originType: 'human', createdAt: 't' });
+    await a.saveSource({ id: 's1', name: 'x', contentHash: h, originType: 'human', createdAt: 't', version: 1 });
     expect(await b.getSource('s1')).toBeUndefined();
   });
 
@@ -42,13 +42,45 @@ describe('Store: conformidade da interface', () => {
   it('fontes: ida e volta por id e por hash; devolve cópias (mudar o retorno não muda o armazém)', async () => {
     const ps = (await setup().project('p1'))!;
     const h = await ps.putContent('texto');
-    await ps.saveSource({ id: 's1', name: 'ata', contentHash: h, originType: 'human', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z', createdAt: 't' });
+    await ps.saveSource({ id: 's1', name: 'ata', contentHash: h, originType: 'human', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z', createdAt: 't', version: 1 });
     const got = (await ps.getSource('s1'))!;
     expect(got).toMatchObject({ name: 'ata', originLabel: 'L', capturedAt: '2020-01-01T00:00:00Z' });
     got.name = 'mudado';
     expect((await ps.getSource('s1'))!.name).toBe('ata');
     expect((await ps.sourceByHash(h))!.id).toBe('s1');
     expect(await ps.sourceByHash('f'.repeat(64))).toBeUndefined();
+  });
+
+  it('listSources: ordem de captura (regravar não muda a posição), vazia no início, devolve cópias', async () => {
+    const ps = (await setup().project('p1'))!;
+    expect(await ps.listSources()).toEqual([]);
+    const h = await ps.putContent('texto');
+    const mk = (id: string, name: string, extra = {}) => ({ id, name, contentHash: h, originType: 'human' as const, createdAt: 't', version: 1, ...extra });
+    await ps.saveSource(mk('zz', 'primeira'));
+    await ps.saveSource(mk('aa', 'segunda'));
+    await ps.saveSource(mk('mm', 'terceira'));
+    await ps.saveSource(mk('zz', 'primeira-regravada')); // regravar a primeira não a manda para o fim
+    const rows = await ps.listSources();
+    expect(rows.map((r) => [r.id, r.name])).toEqual([['zz', 'primeira-regravada'], ['aa', 'segunda'], ['mm', 'terceira']]);
+    rows[0]!.name = 'mudado';
+    expect((await ps.listSources())[0]!.name).toBe('primeira-regravada');
+  });
+
+  it('fontes: índice único (previousSourceId, contentHash, name); regravar o mesmo id e chaves diferentes são permitidos', async () => {
+    const ps = (await setup().project('p1'))!;
+    const h1 = await ps.putContent('um');
+    const h2 = await ps.putContent('dois');
+    const mk = (id: string, name: string, contentHash: string, previousSourceId?: string) =>
+      ({ id, name, contentHash, originType: 'human' as const, createdAt: 't', version: previousSourceId ? 2 : 1, ...(previousSourceId ? { previousSourceId } : {}) });
+    await ps.saveSource(mk('v1', 'ata', h1));
+    await ps.saveSource(mk('v2', 'ata', h2, 'v1'));
+    await expect(ps.saveSource(mk('v2b', 'ata', h2, 'v1'))).rejects.toThrow(/unique_violation/); // mesmo pedido, outra fonte
+    await ps.saveSource(mk('v2', 'ata', h2, 'v1')); // o mesmo id regrava
+    await ps.saveSource(mk('v2c', 'outro-nome', h2, 'v1')); // nome diferente
+    await ps.saveSource(mk('v2d', 'ata', h1, 'v1')); // conteúdo diferente
+    await ps.saveSource(mk('x1', 'ata', h1)); // sem anterior: sem chave única
+    await ps.saveSource(mk('x2', 'ata', h1));
+    expect((await ps.listSources()).map((r) => r.id)).toEqual(['v1', 'v2', 'v2c', 'v2d', 'x1', 'x2']);
   });
 
   it('auditoria: seq contíguo, cadeia verificável, coreVersion guardado e ordem preservada', async () => {

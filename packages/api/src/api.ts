@@ -1,20 +1,22 @@
 import {
-  TEXT_KIND, compensate, normalizeText, resolveKind,
+  TEXT_KIND, compensate, normalizeText, reconstruct, resolveKind,
   type Change, type ChangeDraft, type ChangeId, type Clock, type IdGenerator, type Operation, type ProjectId, type UserId,
 } from '@sift/core';
 import { extractFromSource, sourceCreationOp, type ExtractError, type ModelParams, type ModelPort } from '@sift/ai';
 import {
-  BatchAcceptRequest, CaptureSourceRequest, CaptureSourceResponse, DecisionRequest, ExtractionResponse, ProposalView,
+  ArchiveItemRequest, BatchAcceptRequest, DiffQuery, StateAtQuery, type StateDiff, CaptureSourceRequest, CorrectItemRequest, ItemChangeResponse, CaptureSourceResponse, DecisionRequest, ExtractionResponse, ProposalView,
   ResponseSchemas, Routes, StartExtractionRequest,
-  StateView, type BlockCode, type LogEntry as LogEntryView, type SourceView,
+  StateView, type BlockCode, type LogEntry as LogEntryView, type RetiredItem, StateItem, type SourceSummary, type SourceView,
 } from '@sift/contract';
 import {
   HttpError, ResponseInvalid, compileRoutes, fail, makeEmitter, matchRoute, parseBody,
   type ApiRequest, type ApiResponse,
 } from './http';
 import type { AuditEntry, ProjectStore, ReviewInput, SourceRecord, Store } from './store';
-import type { LogEntry as CoreEntry } from '@sift/core';
+import type { Item as CoreItem, LogEntry as CoreEntry, State as CoreState } from '@sift/core';
 import { effectiveOperations, listProposalViews, loadProposalView, undoneIds } from './views';
+
+type StateItemView = typeof StateItem._output;
 
 /** Evento de log SEM conteúdo: rota, estado, códigos. Nunca texto de fonte, citação, chave nem pilha. */
 export interface LogEvent {
@@ -93,10 +95,16 @@ export function createApi(deps: ApiDeps): Api {
     const text = await ps.getContent(rec.contentHash);
     if (text === undefined) throw fail('internal', 'erro interno');
     return {
-      id: rec.id, name: rec.name, text, contentHash: rec.contentHash,
-      ...(rec.capturedAt !== undefined ? { capturedAt: rec.capturedAt } : {}),
+      ...sourceSummary(rec), text,
     };
   };
+  /** Linha da lista de fontes: nunca leva o texto. */
+  const sourceSummary = (rec: SourceRecord): SourceSummary => ({
+    id: rec.id, name: rec.name, contentHash: rec.contentHash,
+    ...(rec.capturedAt !== undefined ? { capturedAt: rec.capturedAt } : {}),
+    version: rec.version,
+    ...(rec.previousSourceId !== undefined ? { previousSourceId: rec.previousSourceId } : {}),
+  });
 
   const captureSource: Handler = async ({ req, params, ps }) => {
     const body = parseBody<typeof CaptureSourceRequest._output>(CaptureSourceRequest, readBody(req));
@@ -108,7 +116,24 @@ export function createApi(deps: ApiDeps): Api {
     const text = normalizeText(body.text);
     if (text.trim() === '') throw fail('invalid_request', 'pedido inválido: text: vazio');
     return locked(params.projectId!, async () => {
-      const contentHash = await ps.putContent(text);
+      // Tudo o que decide a versão é lido DENTRO da fila: duas capturas sobre a mesma fonte nunca decidem em paralelo.
+      const all = await ps.listSources();
+      const contentHash = TEXT_KIND.hashOf(text);
+      let version = 1;
+      if (body.previousSourceId !== undefined) {
+        const prev = all.find((s) => s.id === body.previousSourceId);
+        if (prev === undefined) throw fail('not_found', 'fonte anterior não encontrada');
+        // Idempotência: o mesmo pedido (anterior + conteúdo + nome) devolve a versão que já criou, sem acrescentar nada.
+        const again = all.find((s) => s.previousSourceId === prev.id && s.contentHash === contentHash && s.name === body.name);
+        if (again !== undefined) return emitter.emit(CaptureSourceResponse, { source: await sourceView(ps, again) }, [], 200);
+        // Só a versão MAIS RECENTE da cadeia (a que nenhuma outra tem como anterior) aceita versão nova.
+        if (all.some((s) => s.previousSourceId === prev.id)) {
+          throw fail('not_latest_version', 'só a versão mais recente desta fonte pode ter uma versão nova');
+        }
+        version = prev.version + 1;
+      }
+      // O armazém tem de guardar o texto sob EXATAMENTE o hash que a fonte vai citar; se discordarem, nada se escreve.
+      if ((await ps.putContent(text)) !== contentHash) throw fail('internal', 'erro interno');
       const id = deps.ids.next();
       const draft: ChangeDraft = {
         id: deps.ids.next() as ChangeId, projectId: ps.projectId, baseVersion: (await ps.state()).version,
@@ -138,11 +163,18 @@ export function createApi(deps: ApiDeps): Api {
         ...(body.originLabel !== undefined ? { originLabel: body.originLabel } : {}),
         ...(body.capturedAt !== undefined ? { capturedAt: body.capturedAt } : {}),
         createdAt: deps.clock.now(),
+        version,
+        ...(body.previousSourceId !== undefined ? { previousSourceId: body.previousSourceId } : {}),
       };
       await ps.saveSource(rec);
       await ps.appendAudit({ action: 'capture_source', targetId: id, coreVersion: out.version });
       return emitter.emit(CaptureSourceResponse, { source: await sourceView(ps, rec) }, [], 201);
     });
+  };
+
+  const listSources: Handler = async ({ ps }) => {
+    const all = await ps.listSources();
+    return emitter.emit(ResponseSchemas.sources, all.map(sourceSummary), []);
   };
 
   const getSource: Handler = async ({ params, ps }) => {
@@ -235,10 +267,17 @@ export function createApi(deps: ApiDeps): Api {
 
   /** Decisão mais recente que ainda se pode desfazer (pilha: só a do topo) e se o núcleo deixa compensá-la agora. */
   const undoTarget = async (ps: ProjectStore): Promise<{ entry: CoreEntry; ok: boolean } | undefined> => {
-    const [state, entries, gone] = await Promise.all([ps.state(), ps.entries(), undoneIds(ps)]);
+    const [state, entries, gone, trail] = await Promise.all([ps.state(), ps.entries(), undoneIds(ps), ps.audit()]);
+    // Entradas humanas desfazíveis: as que a auditoria regista como arquivar/corrigir (pela versão do núcleo).
+    // `capture_source` e as compensações (origem humana) ficam de fora e não bloqueiam o topo da pilha.
+    const humanUndoable = new Set<number>();
+    for (const a of trail) {
+      if ((a.action === 'archive_item' || a.action === 'correct_item') && a.coreVersion !== undefined) humanUndoable.add(a.coreVersion);
+    }
     for (let i = entries.length - 1; i >= 0; i--) {
       const entry = entries[i]!;
-      if (entry.origin.kind !== 'agent' || gone.has(entry.changeId)) continue;
+      if (gone.has(entry.changeId)) continue;
+      if (entry.origin.kind !== 'agent' && !humanUndoable.has(entry.version)) continue;
       const probe = compensate(entry, state, {
         changeId: 'undo-probe' as ChangeId, projectId: ps.projectId as ProjectId,
         schemaRef: { key: ps.schema.key, version: ps.schema.version }, actor: actorId, now: deps.clock.now(),
@@ -248,34 +287,227 @@ export function createApi(deps: ApiDeps): Api {
     return undefined;
   };
 
-  const getState: Handler = async ({ ps }) => {
-    const state = await ps.state();
-    const entries = await ps.entries();
-    const items = [];
+  const isViewItem = (it: CoreItem): boolean => !(it.type === 'relation') && (ProposalView.shape.type.options as readonly string[]).includes(it.type);
+
+  /** Vista de um item (ativo ou retirado). `canArchive/canCorrect` vêm do servidor; a interface nunca os calcula. */
+  const itemView = async (ps: ProjectStore, it: CoreItem, past = false): Promise<StateItemView> => {
+    const sourceIds: string[] = [];
+    const evidence: { sourceId: string; quote: string; start: number | null; end: number | null }[] = [];
+    for (const ev of it.evidence) {
+      const s = await ps.sourceByHash(ev.contentHash);
+      if (s === undefined) continue;
+      if (!sourceIds.includes(s.id)) sourceIds.push(s.id);
+      if (ev.quote === undefined || ev.quote === '') continue;
+      const kind = resolveKind(ev, new Map([[TEXT_KIND.kind, TEXT_KIND]]));
+      const text = await ps.getContent(ev.contentHash);
+      const first = kind !== undefined && text !== undefined
+        ? (kind.locate(text, ev.quote)[0] as { start: number; end: number } | undefined) : undefined;
+      evidence.push({ sourceId: s.id, quote: ev.quote, start: first ? first.start : null, end: first ? first.end : null });
+    }
+    const gate = past
+      ? { canArchive: no('historical_view'), canCorrect: no('historical_view') } // o passado é só leitura
+      : it.retired
+      ? { canArchive: no('already_archived'), canCorrect: no('already_archived') }
+      : { canArchive: { ok: true } as const, canCorrect: correctGate(ps, it) };
+    return { id: it.id, type: it.type as StateItemView['type'], text: it.content ?? '', sourceIds, evidence, ...gate };
+  };
+  const no = (code: BlockCode) => ({ ok: false, code } as const);
+
+  /** Corrigir cria um item NOVO feito por humano: o tipo tem de permitir criação humana e o esquema ter `supersedes`. */
+  const correctGate = (ps: ProjectStore, it: CoreItem): { ok: true } | { ok: false; code: BlockCode } => {
+    const def = Object.hasOwn(ps.schema.itemTypes, it.type) ? ps.schema.itemTypes[it.type] : undefined;
+    if (def === undefined || def.body !== 'inline' || def.creation.human.length === 0) return no('core_refused');
+    if (!Object.hasOwn(ps.schema.relationTypes, 'supersedes')) return no('core_refused');
+    // A regra de promoção vale para humanos: um provisório sem evidência de fonte não vira compromisso por correção.
+    if (def.provisionalStatus !== undefined && it.status === def.provisionalStatus && it.evidence.length === 0) return no('core_refused');
+    return { ok: true };
+  };
+
+  /**
+   * Vista de um estado do núcleo (atual ou reconstruído). `gone` = mudanças desfeitas ATÉ esse momento: os itens que elas
+   * criaram não aparecem. `past` bloqueia as ações (`historical_view`). Só lê: nunca escreve.
+   */
+  const viewOf = async (ps: ProjectStore, state: CoreState, entries: readonly CoreEntry[], gone: ReadonlySet<string>, past: boolean) => {
+    const items: StateItemView[] = [];
+    const retired: RetiredItem[] = [];
+    const neverWas = new Set<string>();
+    for (const e of entries) if (gone.has(e.changeId)) for (const o of e.appliedOperations) if (o.op === 'create_item') neverWas.add(o.itemId);
     for (const it of state.items.values()) {
-      if (it.retired || !ProposalView.shape.type.options.includes(it.type as never) || it.type === 'relation') continue;
-      const sourceIds: string[] = [];
-      const evidence: { sourceId: string; quote: string; start: number | null; end: number | null }[] = [];
-      for (const ev of it.evidence) {
-        const s = await ps.sourceByHash(ev.contentHash);
-        if (s === undefined) continue;
-        if (!sourceIds.includes(s.id)) sourceIds.push(s.id);
-        if (ev.quote === undefined || ev.quote === '') continue;
-        const kind = resolveKind(ev, new Map([[TEXT_KIND.kind, TEXT_KIND]]));
-        const text = await ps.getContent(ev.contentHash);
-        const first = kind !== undefined && text !== undefined
-          ? (kind.locate(text, ev.quote)[0] as { start: number; end: number } | undefined) : undefined;
-        evidence.push({ sourceId: s.id, quote: ev.quote, start: first ? first.start : null, end: first ? first.end : null });
-      }
-      items.push({ id: it.id, type: it.type, text: it.content ?? '', sourceIds, evidence });
+      if (!isViewItem(it)) continue;
+      if (it.retired && neverWas.has(it.id)) continue;
+      if (!it.retired) { items.push(await itemView(ps, it, past)); continue; }
+      // Derivado: substituído = retirado + `supersedes` ATIVA a apontar para ele; senão, arquivado.
+      const by = [...state.relations.values()].find((r) => !r.retired && r.type === 'supersedes' && r.to === it.id);
+      const view = await itemView(ps, it, past);
+      retired.push(by === undefined ? { item: view, reason: 'archived' } : { item: view, reason: 'superseded', supersededBy: by.from });
     }
     // `kind` é livre no contrato 0.3.0: os nomes vêm do schema do projeto.
     const relations = [...state.relations.values()]
-      .filter((r) => !r.retired)
+      // Só arestas entre nós ATIVOS: um item retirado não é nó do grafo (a ligação `supersedes` aparece em `retired[].supersededBy`).
+      .filter((r) => !r.retired && state.items.get(r.from)?.retired !== true && state.items.get(r.to)?.retired !== true)
       .map((r) => ({ id: r.id, kind: r.type, from: r.from, to: r.to }));
+    return { items, relations, retired };
+  };
+
+  const undoneUpTo = (trail: readonly AuditEntry[]): Set<string> =>
+    new Set(trail.filter((a) => a.action === 'undo').map((a) => a.targetId));
+
+  /**
+   * Estado DEPOIS da entrada `at` do log da API (0 = antes de tudo): o núcleo repetido até à maior versão que as
+   * entradas 1..at registaram. Parte só do log (nunca do estado atual) e não escreve nada. `trail` e `all` são
+   * instantâneos tirados antes; as entradas do núcleo nunca mudam, por isso o resultado é sempre coerente.
+   */
+  const viewAtSeq = async (ps: ProjectStore, trail: readonly AuditEntry[], all: readonly CoreEntry[], at: number) => {
+    const upto = trail.slice(0, at);
+    let version = 0;
+    for (const a of upto) if (a.coreVersion !== undefined && a.coreVersion > version) version = a.coreVersion;
+    const entries = all.slice(0, version);
+    const state = reconstruct(entries, { verify: false });
+    const v = await viewOf(ps, state, entries, undoneUpTo(upto), true);
+    const last = upto[at - 1];
+    return {
+      ...v,
+      headHash: version > 0 ? entries[version - 1]!.entryHash : null,
+      asOf: { seq: at, hash: last === undefined ? null : last.hash, at: last === undefined ? null : last.at },
+    };
+  };
+
+  const getState: Handler = async ({ req, ps }) => {
+    if (req.query !== undefined && Object.hasOwn(req.query, 'at')) {
+      const raw = req.query.at!;
+      const q = /^\d{1,15}$/.test(raw) ? StateAtQuery.safeParse(req.query) : undefined;
+      if (q === undefined || !q.success) throw fail('invalid_request', 'pedido inválido: at');
+      const at = q.data.at;
+      const trail = await ps.audit();
+      if (at > trail.length) throw fail('not_found', 'momento não encontrado');
+      const v = await viewAtSeq(ps, trail, await ps.entries(), at);
+      return emitter.emit(StateView, { ...v, canUndo: false }, []);
+    }
+    const state = await ps.state();
+    const entries = await ps.entries();
+    const v = await viewOf(ps, state, entries, await undoneIds(ps), false);
     const headHash = entries.length > 0 ? entries[entries.length - 1]!.entryHash : null;
     const target = await undoTarget(ps);
-    return emitter.emit(StateView, { items, relations, headHash, canUndo: target?.ok === true }, []);
+    return emitter.emit(StateView, { ...v, headHash, canUndo: target?.ok === true }, []);
+  };
+
+  const getDiff: Handler = async ({ req, ps }) => {
+    const q = req.query ?? {};
+    const num = (k: string) => (Object.hasOwn(q, k) && /^\d{1,15}$/.test(q[k]!) ? q[k] : undefined);
+    const parsed = num('from') !== undefined && num('to') !== undefined ? DiffQuery.safeParse(q) : undefined;
+    if (parsed === undefined || !parsed.success) throw fail('invalid_request', 'pedido inválido: from e to');
+    const { from, to } = parsed.data;
+    if (from >= to) throw fail('invalid_request', 'pedido inválido: from tem de ser menor que to');
+    const trail = await ps.audit();
+    if (to > trail.length) throw fail('not_found', 'momento não encontrado');
+    const all = await ps.entries();
+    const a = await viewAtSeq(ps, trail, all, from);
+    const b = await viewAtSeq(ps, trail, all, to);
+    const ids = (xs: readonly { id: string }[]) => new Set(xs.map((x) => x.id));
+    const inA = ids(a.items), inB = ids(b.items);
+    const retiredB = new Map(b.retired.map((r) => [r.item.id, r]));
+    const added = b.items.filter((i) => !inA.has(i.id));
+    const removed = a.items.filter((i) => !inB.has(i.id)).map((item) => {
+      const r = retiredB.get(item.id);
+      // Fora do estado B e nem sequer em `retired`: a mudança que o criou foi desfeita.
+      if (r === undefined) return { item, reason: 'undone' as const };
+      return r.reason === 'superseded' && r.supersededBy !== undefined
+        ? { item, reason: 'superseded' as const, supersededBy: r.supersededBy }
+        : { item, reason: 'archived' as const };
+    });
+    const key = (r: { id: string; kind: string; from: string; to: string }) => `${r.id}|${r.kind}|${r.from}|${r.to}`;
+    const relA = new Set(a.relations.map(key)), relB = new Set(b.relations.map(key));
+    const body: StateDiff = {
+      from, to,
+      items: { added, removed },
+      relations: { added: b.relations.filter((r) => !relA.has(key(r))), removed: a.relations.filter((r) => !relB.has(key(r))) },
+      entries: trail.slice(from, to).map(toView),
+    };
+    return emitter.emit(ResponseSchemas.diff, body, []);
+  };
+
+  const RETIRE_REASON = 'Arquivado pela pessoa';
+  const CORRECT_REASON = 'Corrigido pela pessoa: substituído por um item novo';
+
+  /** Item visível (tipo do contrato, não relação) ou `not_found`; já retirado → `not_allowed/already_archived`. Dentro de `locked`. */
+  const liveItem = async (ps: ProjectStore, id: string): Promise<{ state: CoreState; item: CoreItem }> => {
+    const state = await ps.state();
+    const item = Object.hasOwn(Object.fromEntries(state.items), id) ? state.items.get(id as never) : undefined;
+    if (item === undefined || !isViewItem(item)) throw fail('not_found', 'item não encontrado');
+    if (item.retired) throw fail('not_allowed', 'o item já está retirado', 'already_archived');
+    return { state, item };
+  };
+  const activeRelationsOf = (state: CoreState, itemId: string) =>
+    // `supersedes` que o item EMITE (substitui um antigo) fica: é o registo de que o antigo foi substituído.
+    [...state.relations.values()].filter((r) => !r.retired && (r.from === itemId || r.to === itemId) && !(r.type === 'supersedes' && r.from === itemId));
+
+  type HumanChange = { operations: Operation[]; rationale: string };
+  /** Grava UMA mudança humana (uma entrada no núcleo) e regista a ação na auditoria. Só dentro de `locked`. */
+  const applyHuman = async (ps: ProjectStore, state: CoreState, c: HumanChange, action: 'archive_item' | 'correct_item', targetId: string) => {
+    const draft: ChangeDraft = {
+      id: deps.ids.next() as ChangeId, projectId: ps.projectId, baseVersion: state.version,
+      schemaRef: { key: ps.schema.key, version: ps.schema.version },
+      origin: { kind: 'human', actorId },
+      rationale: c.rationale, operations: c.operations, createdAt: deps.clock.now(),
+    };
+    const out = await ps.submitHuman(draft);
+    if (!out.ok) {
+      if (out.code === 'conflict') throw fail('conflict', 'o projeto mudou; tente de novo');
+      // O núcleo recusou por uma regra que o contrato não nomeia: nunca um erro 500 por isto.
+      throw fail('not_allowed', 'ação não permitida', 'core_refused');
+    }
+    if (!out.applied) throw fail('internal', 'erro interno'); // mudança humana é aplicada na hora
+    return ps.appendAudit({ action, targetId, coreVersion: out.version });
+  };
+
+  const readOptionalBody = (req: ApiRequest): unknown =>
+    req.body === undefined && (req.rawBody === undefined || req.rawBody === '') ? {} : readBody(req);
+
+  const archiveItem: Handler = async ({ req, params, ps }) => {
+    parseBody<typeof ArchiveItemRequest._output>(ArchiveItemRequest, readOptionalBody(req));
+    return locked(params.projectId!, async () => {
+      const { state, item } = await liveItem(ps, params.itemId!);
+      const rels = activeRelationsOf(state, item.id);
+      const operations: Operation[] = [
+        ...rels.map((r): Operation => ({ op: 'retire', target: { kind: 'relation', id: r.id }, retired: true, reason: RETIRE_REASON, evidence: [] })),
+        { op: 'retire', target: { kind: 'item', id: item.id }, retired: true, reason: RETIRE_REASON, evidence: [] },
+      ];
+      const entry = await applyHuman(ps, state, { operations, rationale: RETIRE_REASON }, 'archive_item', item.id);
+      return emitter.emit(ItemChangeResponse, {
+        itemId: item.id, newItemId: null, retiredRelationIds: rels.map((r) => r.id), log: toView(entry),
+      }, []);
+    });
+  };
+
+  const correctItem: Handler = async ({ req, params, ps }) => {
+    const body = parseBody<typeof CorrectItemRequest._output>(CorrectItemRequest, readBody(req));
+    return locked(params.projectId!, async () => {
+      const { state, item } = await liveItem(ps, params.itemId!);
+      const text = normalizeText(body.text).trim();
+      if (text === '') throw fail('invalid_request', 'pedido inválido: text: vazio');
+      if (text === normalizeText(item.content ?? '').trim()) throw fail('not_allowed', 'o texto é igual ao atual', 'no_change');
+      const gate = correctGate(ps, item);
+      if (!gate.ok) throw fail('not_allowed', 'ação não permitida', gate.code);
+      const def = ps.schema.itemTypes[item.type]!;
+      const newId = deps.ids.next();
+      const rels = activeRelationsOf(state, item.id);
+      const operations: Operation[] = [
+        {
+          op: 'create_item', itemId: newId as never, type: item.type, status: def.creation.human[0]!, content: text,
+          attributes: item.attributes,
+          // A evidência original continua ligada. O veredito de suporte só existe em origem de agente: aqui fica ausente
+          // (= `unchecked`); o texto novo não foi verificado contra a fonte e a vista nunca o apresenta como verificado.
+          evidence: item.evidence.map(({ supportVerdict: _v, ...ev }) => ev),
+        },
+        { op: 'create_relation', relationId: deps.ids.next() as never, type: 'supersedes', from: newId as never, to: item.id, attributes: {}, evidence: [] },
+        ...rels.map((r): Operation => ({ op: 'retire', target: { kind: 'relation', id: r.id }, retired: true, reason: CORRECT_REASON, evidence: [] })),
+        { op: 'retire', target: { kind: 'item', id: item.id }, retired: true, reason: CORRECT_REASON, evidence: [] },
+      ];
+      const entry = await applyHuman(ps, state, { operations, rationale: CORRECT_REASON }, 'correct_item', item.id);
+      return emitter.emit(ItemChangeResponse, {
+        itemId: item.id, newItemId: newId, retiredRelationIds: rels.map((r) => r.id), log: toView(entry),
+      }, []);
+    });
   };
 
   const agentChange = async (ps: ProjectStore, id: string): Promise<Change | undefined> =>
@@ -387,8 +619,8 @@ export function createApi(deps: ApiDeps): Api {
 
   /** Uma entrada por rota do contrato. O tipo `Record<keyof Routes, ...>` faz o compilador exigir todas, e só elas. */
   const handlers: Record<keyof typeof Routes, Handler> = {
-    captureSource, getSource, startExtraction, listProposals, getState, getLog,
-    decide, batchAccept, undo,
+    captureSource, listSources, getSource, startExtraction, listProposals, getState, diffState: getDiff, getLog,
+    decide, batchAccept, undo, archiveItem, correctItem,
   };
 
   const allowedOrigin = (req: ApiRequest): string | undefined => {
@@ -449,8 +681,12 @@ function readBody(req: ApiRequest): unknown {
   }
 }
 
+/** Ações que, quando aplicadas no núcleo, mudam o estado aceite. Capturar, propor e rejeitar nunca mudam. */
+const STATE_CHANGING = new Set<string>(['accept', 'accept_batch', 'accept_edited', 'undo', 'archive_item', 'correct_item']);
+
 const toView = (e: AuditEntry): LogEntryView => ({
   seq: e.seq, action: e.action, targetId: e.targetId, prevHash: e.prevHash, hash: e.hash, at: e.at,
+  changesState: STATE_CHANGING.has(e.action) && e.coreVersion !== undefined,
 });
 
 

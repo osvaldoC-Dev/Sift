@@ -7,7 +7,7 @@ describe("exemplos de referência cumprem os schemas", () => {
     ["captureSource", "captureSource", responses.captureSource], ["extração ok", "extraction", responses.extractionOk],
     ["falha do fornecedor", "extraction", responses.extractionProviderFailure], ["decisão", "decision", responses.decision],
     ["lote", "batchAccept", responses.batchAccept], ["desfazer", "undo", responses.undo], ["estado", "state", responses.state],
-    ["histórico", "log", responses.log], ["erro", "error", responses.apiError],
+    ["histórico", "log", responses.log], ["lista de fontes", "sources", responses.sources], ["erro", "error", responses.apiError],
   ];
   for (const [name, key, data] of cases) it(name, () => expect(ResponseSchemas[key].safeParse(data).success).toBe(true));
   it("todas as propostas de referência são válidas e conformes", () => {

@@ -19,6 +19,10 @@ export interface SourceRecord {
   originRunId?: string;
   capturedAt?: string;
   createdAt: string;
+  /** 1 na primeira captura; versão anterior + 1 numa captura com `previousSourceId` (contrato 0.5.0). */
+  version: number;
+  /** Fonte de que esta é versão nova. A ligação vive no armazém da API, não no log do núcleo (ver OPEN-DECISIONS §11). */
+  previousSourceId?: string;
 }
 
 /** O que a API sabe de uma proposta e o núcleo não (o relatório da execução não entra no log). */
@@ -66,6 +70,9 @@ export interface ProjectStore {
   // fontes
   saveSource(rec: SourceRecord): Promise<void>;
   getSource(id: string): Promise<SourceRecord | undefined>;
+  /** Todas as fontes do projeto por ORDEM DE CAPTURA (a ordem do primeiro `saveSource` de cada id; regravar não muda a posição).
+   *  `saveSource` com uma versão que repete (previousSourceId, contentHash, name) de OUTRA fonte lança `unique_violation`: o Postgres precisa do índice único equivalente. */
+  listSources(): Promise<readonly SourceRecord[]>;
   sourceByHash(hash: Hash): Promise<SourceRecord | undefined>;
 
   // livro-razão (núcleo)

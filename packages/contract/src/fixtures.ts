@@ -39,6 +39,7 @@ export const allProposals = [proposalOk, proposalMissingQuote, proposalAmbiguous
 
 export const logEntry = { seq: 1, action: "accept" as const, targetId: "p1", prevHash: null, hash: H1, at: "2026-11-07T19:00:00+01:00" };
 export const source = { id: "s1", name: "ata.txt", text: "texto exato da fonte", contentHash: H2 };
+export const sourceV2 = { id: "s2", name: "ata.txt", text: "texto exato da fonte, revisto", contentHash: H3, version: 2, previousSourceId: "s1" };
 
 export const responses = {
   captureSource: { source },
@@ -50,6 +51,7 @@ export const responses = {
   undo: { proposal: proposalOk, log: { ...logEntry, seq: 2, action: "undo" as const, prevHash: H1, hash: H3 } },
   state: { items: [{ id: "i1", type: "claim", text: "Afirmação adotada.", sourceIds: ["s1"], evidence: [{ sourceId: "s1", quote: "trecho citado", start: 4, end: 17 }] }], relations: [{ id: "r1", kind: "challenges", from: "i1", to: "i1b" }], headHash: H1, canUndo: true },
   getSource: { source },
+  sources: [{ id: "s1", name: "ata.txt", contentHash: H2, version: 1 }, { id: "s2", name: "ata.txt", contentHash: H3, version: 2, previousSourceId: "s1" }],
   proposals: [proposalOk, proposalDecision],
   log: [logEntry],
   apiError: { code: "not_allowed", message: "A citação não existe na fonte.", block: "citation_not_found" },

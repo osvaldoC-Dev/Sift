@@ -1,4 +1,22 @@
 # Changelog do @sift/contract
+## 0.7.0 (compatível com 0.6.0) — voltar no tempo, só leitura
+- `GET .../state?at=N` (`StateAtQuery`): o estado DEPOIS da entrada N do log (`at=0` = antes de tudo). `StateView.asOf {seq, hash, at}` só aparece em estado passado; aí `canUndo=false` e todo `can*` vem bloqueado com `BlockCode` `historical_view`. `at` > cabeça do log → 404 `not_found`; `at` inválido → 400 `invalid_request`.
+- `GET .../diff?from=A&to=B` (`DiffQuery`, A < B; `ResponseSchemas.diff` = `StateDiff`): itens e relações que entraram/saíram (`removed.reason`: archived | superseded | undone) e as entradas do log em (A, B]. A = B ou A > B → 400.
+- `LogEntry.changesState` (opcional; a API devolve-o sempre): a entrada mudou o estado aceite?
+- Nada disto escreve: nenhuma rota nova altera o log.
+## 0.6.0 (compatível com 0.5.0: campos opcionais, rotas e códigos novos) — arquivar e corrigir
+- Rotas `archiveItem` (`POST .../items/:itemId/archive`, corpo `{}`) e `correctItem` (`POST .../items/:itemId/correction`, corpo `{text}`); resposta `ItemChangeResponse` (`ResponseSchemas.itemChange`): `itemId`, `newItemId|null`, `retiredRelationIds`, `log`.
+- Erros: 404 `not_found` (item inexistente); 409 `not_allowed` com `block` = `already_archived` | `no_change` (+ os existentes); 400 `invalid_request` (texto vazio/longo). Item inexistente nunca é «já arquivado».
+- `StateItem.canArchive/canCorrect` (opcionais no esquema; a API devolve-os sempre). `StateView.retired` opcional (`RetiredItem`: arquivados/substituídos, com `supersededBy`). «Arquivado/substituído» são derivados, sem estado novo.
+- `LogEntry.action`: `archive_item`, `correct_item` (UMA entrada por ação).
+- `BlockCode`: `already_archived`, `no_change`. `package.json` alinhado com `CONTRACT_VERSION` (estava 0.2.1).
+- Não inclui: `supersede` proposto pela extração (vem com research@2), ramos, itens derivados.
+## 0.5.0 (compatível com 0.4.0: só campos opcionais e uma rota nova)
+- Nova rota `listSources` (`GET /projects/:projectId/sources`) com `ResponseSchemas.sources` = `SourceSummary[]` (sem texto).
+- `SourceView` e `SourceSummary`: `version` (inteiro ≥ 1) e `previousSourceId` opcionais.
+- `CaptureSourceRequest.previousSourceId` opcional: captura como versão nova de uma fonte; a anterior fica intacta.
+- `ApiError.code`: novo `not_latest_version` (só a versão mais recente da cadeia pode ter versão nova).
+- Não inclui ainda editar/arquivar/substituir itens aceites nem relações tipadas: vêm no 0.6.0, depois de o Claude 2 responder às perguntas da rodada 5.
 ## 0.4.0
 - ProposalStatus: `undone` (aceite e depois desfeita). BlockCode: `not_found` (id de lote inexistente).
 - ExtractionError.code: `schema_unsupported`, `cost_cap_exceeded`, `aborted`.

@@ -169,3 +169,31 @@ Um change é stale se algum **alvo tocado** (item atualizado/aposentado ou extre
 - O modo `kimi` só arranca com chave e tetos de custo; o teto é aplicado por um `CostGuard` do servidor; a chave nunca sai em
   registos, respostas, mensagens de configuração nem no resumo do arranque.
 - O servidor só escuta em 127.0.0.1; CORS fechado por omissão e sem `*`.
+
+## API, rodada 5 (contrato 0.5.0)
+- Versão de fonte: `version` = anterior + 1; só a versão mais recente da cadeia aceita versão nova (409 `not_latest_version`); a anterior nunca muda.
+- A decisão da versão (anterior existe, é a mais recente, repetição) é tomada DENTRO da fila do projeto; duas capturas sobre a mesma anterior: exatamente uma passa.
+- Repetir o mesmo pedido de captura (anterior + hash do texto + nome) não cria fonte, não escreve no núcleo nem na auditoria.
+- `listSources`: ordem de captura, nunca com `text`.
+
+## Arquivar e corrigir (rodada 6, contrato 0.6.0)
+- Corrigir NUNCA edita em silêncio: UMA entrada humana com `create_item` (novo id, mesmo tipo, estado inicial de criação humana) + `create_relation supersedes` (novo → antigo) + `retire` das relações ativas do antigo + `retire` do antigo. Nunca há `update_item`; o `content` do antigo não muda.
+- O item novo herda as referências de evidência do antigo SEM `supportVerdict` (= `unchecked`): ninguém verificou o texto novo contra a fonte. Nenhuma rota destas chama o fornecedor.
+- Arquivar: UMA entrada com `retire` de cada relação ativa do item e do item. Não há relação ativa com um extremo aposentado, com UMA exceção: a `supersedes` que o item aposentado emite (novo → antigo) fica ativa; é o registo de que o antigo foi substituído, mesmo que o novo seja arquivado ou corrigido depois.
+- `state.relations` só tem arestas entre itens ativos; `retired[]` traz os aposentados com `reason` `archived` ou `superseded` (+ `supersededBy`), derivados de «`supersedes` ativa a apontar para ele», nunca guardados. Itens criados por uma mudança DESFEITA não aparecem em `retired` (nunca existiram para a pessoa).
+- `canArchive`/`canCorrect` vêm sempre do servidor. Corrigir é recusado (`core_refused`) se o tipo não permite criação humana inline, se o esquema não tem `supersedes`, ou se o item é provisório sem evidência (a regra de promoção vale para humanos). Arquivar não tem essa restrição.
+- Pilha de desfazer: entradas de agente aceites + entradas humanas registadas na auditoria como `archive_item`/`correct_item` (ligação por `coreVersion`); `capture_source` e compensações são ignoradas. Conflito (algo tocou o mesmo alvo depois) → `canUndo` false e 409 `conflict`, nada se escreve. Desfazer arquivar/corrigir devolve `proposal: null`.
+- Item inexistente, relação, fonte ou proposta → 404 `not_found`; já aposentado → 409 `not_allowed/already_archived`; texto igual depois de aparar e normalizar → 409 `no_change`. Recusa do núcleo → 409 `core_refused` (nunca 500); conflito → 409 `conflict`.
+- O armazém guarda o texto da fonte sob o mesmo hash que a fonte cita; se discordarem, nada se escreve (500 `internal`).
+- O armazém não aceita duas versões com o mesmo (anterior, hash, nome); `listSources` é por ordem de captura.
+- Ids de item e de relação são únicos por projeto por construção (`state.items` é um `Map` por id; `create_item`/`create_relation` com id existente dão `item_exists`/`relation_exists`, também dentro do mesmo change). O grafo do front pode tratar um duplicado como erro de dados, não como caso normal.
+
+## Voltar no tempo (rodada 7, contrato 0.7.0)
+- **Ler o passado não escreve.** `GET /state?at=N` e `GET /diff?from=A&to=B` não chamam nenhum método de escrita do armazém (teste com proxy contador) e deixam log do núcleo, auditoria e cabeça iguais (hash antes = depois).
+- **`state(at=N)` = o núcleo repetido até N.** `N` é o `seq` do log da API (auditoria); a versão do núcleo é a maior `coreVersion` das entradas 1..N; o estado sai de `reconstruct(entradas[0..versão])`. Parte só do log, nunca do estado atual.
+- **Coerência sob concorrência:** a rota lê UM instantâneo da auditoria e das entradas do núcleo; as entradas passadas nunca mudam, por isso `?at=N` devolve sempre o mesmo estado, mesmo durante uma escrita.
+- Estado passado: `asOf {seq, hash, at}` (hash da entrada N da auditoria; `seq 0` = vazio com `hash`/`at` nulos); `canUndo=false`; todo `canArchive/canCorrect` = `historical_view`. O estado atual nunca tem `asOf`.
+- «Desfeito» no passado conta só os `undo` com seq ≤ N. `removed.reason`: `archived`/`superseded` saem do estado em B (relação `supersedes` ativa); `undone` = o item existia em A e em B nem aparece (mudança que o criou foi desfeita).
+- `LogEntry.changesState` = ação em {accept, accept_batch, accept_edited, undo, archive_item, correct_item} E o núcleo aplicou (há `coreVersion`). Capturar, propor e rejeitar: false. `changesState=false` ⇒ a vista (itens, relações, retirados) não muda; `headHash` pode mudar na captura (a fonte vive no núcleo).
+- Só se endereça o que foi auditado: uma escrita feita no núcleo por fora da API (sem entrada de auditoria) entra no estado na primeira entrada auditada seguinte.
+

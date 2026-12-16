@@ -296,7 +296,7 @@ describe('E/F/G. estado, histórico, reinício, segurança', () => {
     const ps = (await h.store.project(PROJECT))!;
     const entries = await ps.entries();
     expect(st.headHash).toBe(entries[entries.length - 1]!.entryHash);
-    expect(body(await harness().call('GET', `${P}/state`))).toEqual({ items: [], relations: [], headHash: null, canUndo: false });
+    expect(body(await harness().call('GET', `${P}/state`))).toEqual({ items: [], relations: [], retired: [], headHash: null, canUndo: false });
   });
 
   it('estado depois de uma aceitação (feita direto no armazém): item com texto e fonte', async () => {

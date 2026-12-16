@@ -129,6 +129,17 @@ describe('sequência por HTTP real (porta livre), cada resposta validada com Res
     valid('captureSource', cap.json);
     const sid = cap.json.source.id as string;
     valid('getSource', (await http(base, 'GET', `${P}/sources/${sid}`)).json);
+    // 0.5.0: lista de fontes e versão nova por HTTP real; conflito tipado com o status 409
+    const ver2 = await http(base, 'POST', `${P}/sources`, { name: 'ata.txt', text: `${text}\n\nMais uma frase aqui.`, previousSourceId: sid });
+    expect(ver2.status).toBe(201);
+    valid('captureSource', ver2.json);
+    expect(ver2.json.source).toMatchObject({ version: 2, previousSourceId: sid });
+    const stale = await http(base, 'POST', `${P}/sources`, { name: 'ata.txt', text: 'outra', previousSourceId: sid });
+    expect(stale.status).toBe(409);
+    expect(stale.json.code).toBe('not_latest_version');
+    const srcs = await http(base, 'GET', `${P}/sources`);
+    valid('sources', srcs.json);
+    expect((srcs.json as { id: string; version: number; text?: string }[]).map((x) => [x.version, 'text' in x])).toEqual([[1, false], [2, false]]);
 
     const ex = await http(base, 'POST', `${P}/extractions`, { sourceId: sid });
     expect(ex.status).toBe(200);
@@ -168,11 +179,57 @@ describe('sequência por HTTP real (porta livre), cada resposta validada com Res
     valid('undo', un.json);
     expect(un.json.proposal.status).toBe('undone');
 
+    // 0.6.0: arquivar e corrigir o item aceite, e desfazer ambos, por HTTP real
+    const claimId = ((await http(base, 'GET', `${P}/state`)).json.items as { id: string }[])[0]!.id;
+    const arch = await http(base, 'POST', `${P}/items/${claimId}/archive`, {});
+    expect(arch.status).toBe(200);
+    valid('itemChange', arch.json);
+    expect(arch.json).toMatchObject({ itemId: claimId, newItemId: null });
+    const archAgain = await http(base, 'POST', `${P}/items/${claimId}/archive`, {});
+    expect(archAgain.status).toBe(409);
+    expect(archAgain.json).toMatchObject({ code: 'not_allowed', block: 'already_archived' });
+    const st2 = await http(base, 'GET', `${P}/state`);
+    valid('state', st2.json);
+    expect([st2.json.items.length, st2.json.retired.length]).toEqual([0, 1]);
+    const un2 = await http(base, 'POST', `${P}/undo`, {});
+    expect(un2.status).toBe(200);
+    valid('undo', un2.json);
+    expect(un2.json.proposal).toBeNull();
+    const cor = await http(base, 'POST', `${P}/items/${claimId}/correction`, { text: 'Texto corrigido pela pessoa.' });
+    expect(cor.status).toBe(200);
+    valid('itemChange', cor.json);
+    const newId = cor.json.newItemId as string;
+    expect(newId).not.toBe(claimId);
+    const noChange = await http(base, 'POST', `${P}/items/${newId}/correction`, { text: 'Texto corrigido pela pessoa.' });
+    expect(noChange.json).toMatchObject({ code: 'not_allowed', block: 'no_change' });
+    const st3 = await http(base, 'GET', `${P}/state`);
+    valid('state', st3.json);
+    expect(st3.json.retired).toMatchObject([{ reason: 'superseded', supersededBy: newId }]);
+    expect((await http(base, 'POST', `${P}/undo`, {})).status).toBe(200);
+    expect(((await http(base, 'GET', `${P}/state`)).json.items as { id: string }[]).map((i) => i.id)).toEqual([claimId]);
+
     const lg = await http(base, 'GET', `${P}/log`);
     valid('log', lg.json);
     expect((lg.json as { action: string }[]).map((e) => e.action)).toEqual([
-      'capture_source', 'propose', 'propose', 'propose', 'propose', 'accept', 'accept_batch', 'undo',
+      'capture_source', 'capture_source', 'propose', 'propose', 'propose', 'propose', 'accept', 'accept_batch', 'undo',
+      'archive_item', 'undo', 'correct_item', 'undo',
     ]);
+
+    // 0.7.0: voltar no tempo por HTTP real (a query chega ao servidor)
+    const total = (lg.json as { hash: string }[]).length;
+    const past = await http(base, 'GET', `${P}/state?at=${total - 3}`);
+    expect(past.status).toBe(200);
+    valid('state', past.json);
+    expect(past.json.asOf).toMatchObject({ seq: total - 3, hash: (lg.json as { hash: string }[])[total - 4]!.hash });
+    expect(past.json.canUndo).toBe(false);
+    const df = await http(base, 'GET', `${P}/diff?from=0&to=${total}`);
+    expect(df.status).toBe(200);
+    valid('diff', df.json);
+    expect((df.json.entries as unknown[]).length).toBe(total);
+    expect((await http(base, 'GET', `${P}/state?at=${total + 1}`)).status).toBe(404);
+    expect((await http(base, 'GET', `${P}/state?at=abc`)).status).toBe(400);
+    expect((await http(base, 'GET', `${P}/diff?from=2&to=2`)).status).toBe(400);
+    expect((await http(base, 'GET', `${P}/state`)).json.asOf).toBeUndefined();
 
     const missing = await http(base, 'GET', '/projects/nao-existe/state');
     expect(missing.status).toBe(404);

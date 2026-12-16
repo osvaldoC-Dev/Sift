@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@sift/core';
-import { ModelPortError, type ModelPort, type ModelRequest, type ModelResponse } from '../src';
+import { ModelPortError, type ModelPort, type ModelPortErrorCode, type ModelRequest, type ModelResponse } from '../src';
 
 export interface ContractStep {
   request: ModelRequest;
@@ -26,7 +26,13 @@ export const res = (output: JsonValue, model = 'test-model'): ModelResponse => (
  * chamado com esses pedidos NA ORDEM do roteiro, responde o que foi roteirizado. Qualquer
  * implementação da porta (de teste ou adaptador real, com cassete) deve passar nesta suíte.
  */
-export function runModelPortContract(name: string, make: (steps: ContractStep[]) => ModelPort): void {
+export function runModelPortContract(
+  name: string,
+  make: (steps: ContractStep[]) => ModelPort,
+  /** Código com que a implementação recusa um pedido SEM resposta: `no_response` nos modelos de teste, `provider_error` num adaptador real (um servidor não «não tem roteiro»). */
+  opts: { unscriptedCode?: ModelPortErrorCode } = {},
+): void {
+  const unscripted = opts.unscriptedCode ?? 'no_response';
   describe(`contrato do ModelPort: ${name}`, () => {
     const a: ContractStep = { request: req('The boiling point of water is 100 C at sea level.'), response: res({ changes: [] }) };
     const b: ContractStep = {
@@ -50,13 +56,13 @@ export function runModelPortContract(name: string, make: (steps: ContractStep[])
       expect(second.model).toBe('test-model-2');
     });
 
-    it('sem resposta para o pedido: rejeita com ModelPortError no_response', async () => {
+    it('sem resposta para o pedido: rejeita com ModelPortError (no_response, ou provider_error num adaptador real)', async () => {
       const model = make([a]);
       await model.generate(a.request);
       const stranger = req('A request nobody scripted.');
       await expect(model.generate(stranger)).rejects.toBeInstanceOf(ModelPortError);
       const err = await model.generate(stranger).catch((e: unknown) => e);
-      expect((err as ModelPortError).code).toBe('no_response');
+      expect((err as ModelPortError).code).toBe(unscripted);
     });
 
     it('não altera o pedido recebido', async () => {

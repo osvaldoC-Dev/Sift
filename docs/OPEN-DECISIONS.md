@@ -335,3 +335,170 @@ Decisões do Claude 2. **[C3]** = interessa à interface; **[Osvaldo]** = escolh
      Nunca se imprime a chave; sem `temperature`.
 7. **Não provado:** `vite-node` (só corri o arranque com `tsx` no meu ambiente); Windows/Git Bash (sinais, `fetch`);
    modo `kimi` só com transporte simulado (nenhuma chamada real, K3 continua por confirmar no K9).
+
+## 11. Rodada 5: fontes e versões (contrato 0.5.0) e respostas para o 0.6.0
+### 11.1 Decisões da Parte A (implementadas)
+1. **Idempotência da captura com `previousSourceId`:** a chave é **(anterior, hash do texto NFC, nome)**, avaliada DENTRO da
+   fila do projeto e ANTES da regra da mais recente. Repetir o pedido devolve a versão já criada (**200**, mesma fonte;
+   a primeira vez dá 201), sem fonte nova, sem entrada na auditoria, sem versão nova no núcleo. Repetir depois de já existir
+   a versão seguinte continua a devolver a mesma (não vira `not_latest_version`). Mesmo conteúdo com outro nome, ou
+   conteúdo diferente, não é repetição: `not_latest_version`. **Postgres 1b:** índice único em
+   `(project, previous_source_id, content_hash, name)` e a verificação "ninguém tem esta como anterior" na mesma transação.
+   Captura SEM `previousSourceId` continua sem chave (duas capturas iguais dão duas fontes, como antes).
+2. **A ligação anterior→versão vive no armazém da API (`SourceRecord.version/previousSourceId`), não no log do núcleo.** O item
+   `source` do schema `research@1` tem campos fixos; acrescentar `previousSourceId` obrigaria a mudar o schema (e a versão
+   dele). Custo: a cadeia de versões não se reconstrói só do log do núcleo. Se o Claude 1 quiser a ligação no log (por
+   exemplo para o critério 20 do 0.6.0), proponho `research@2` com o campo; diz-me.
+3. **Texto novo igual ao da anterior é aceite** (uma versão sem diferenças); não há código no contrato para o recusar.
+4. **`listSources`** devolve por ordem de captura, sem `text`; projeto vazio = `[]`. `version` é sempre devolvida (o contrato a
+   deixa opcional; os fixtures do contrato têm `source` sem `version`, o teste de conformidade tolera as duas).
+5. **Anterior inexistente:** 404 `not_found`; nada é escrito (testado: lista, auditoria e versão do núcleo iguais).
+
+### 11.2 Parte B: respostas antes de codar o 0.6.0 (sem código; estimativas, nada medido)
+Tamanhos: **S** = uma rodada pequena; **M** = uma rodada; **L** = mais de uma. Contam código + testes + mutações.
+
+**1. O núcleo já suporta editar, arquivar e substituir um item ACEITE?** Sim, com as operações que já tem. Falta API, contrato e pipeline.
+| Caso | No núcleo hoje | Novo | Custo |
+|---|---|---|---|
+| Corrigir | `update_item` (`content`, com `before` para conflito); a evidência antiga fica (`evidence` só acrescenta); uma entrada no log | rota `editItem`; `canEdit`; suporte `unchecked` DERIVADO (item cujo conteúdo mudou depois da criação); `no_change`/`empty_text` | S-M |
+| Arquivar | `retire` (`retired`, `reason`), reversível por `retired:false` | rota `archiveItem`; `canArchive`; recusa com a lista dos afetados (`relation_touches_adopted` hoje não diz quais); filtro `includeArchived` | S |
+| Substituir | UM change atómico com 3 operações: `create_item` (novo, com a citação nova) + `create_relation supersedes` (já existe em `research@1`: `sameType`, impacto alto) + `retire` do antigo | proposta `supersede` na API e na elegibilidade (código de bloqueio próprio); o pipeline recebe os itens aceites da fonte anterior e devolve `supersedes: itemId` | M-L |
+| Desfazer substituir | `compensate` já inverte as 3 operações numa só entrada (reativa o antigo, aposenta a relação e o novo) se nada os tocou depois | testes ponta a ponta | S |
+O que NÃO existe: o estado `superseded` (em `research@1` o `claim` só tem `provisional|active`). **Proposta:** não criar o estado; "substituído" = item aposentado COM uma relação `supersedes` ativa a apontar para ele, e "arquivado" = aposentado SEM ela (derivado na vista, nunca guardado). Se preferires estado explícito: `research@2` e um mecanismo de migração (o campo `migrations` existe mas está reservado e vazio): M extra. O critério 7 ("UMA entrada") já é garantido por o change ser atómico. Critério 4/9 (frase desapareceu → arquivar) faz-se POR CÓDIGO, sem modelo: para cada item aceite com citação na fonte N, se a citação já não se encontra no texto da N+1, propõe-se arquivar (M, depende da cadeia de versões já feita). Critério 20 (propriedade): o núcleo já tem a propriedade "estado = dobra do log"; é estendê-la às novas sequências (S).
+
+**2. `supersede`: proposta, relação, ou os dois?** Os dois, como recomendas. A proposta é o que se decide (um change com as 3 operações, impacto alto: nunca entra em lote). A relação `supersedes` é o que se guarda (já existe, com `basedOn` obrigatório `from` e `to`). O estado "substituído" sai da relação, não de um campo.
+
+**3. Histórico em grafo (ramos "E se?" e merge).** Estimativa, sem implementar. Cada entrada do log tem hoje um `prevHash`; `reconstruct` dobra por `version` sequencial; a obsolescência compara `lastVersion > baseVersion`. Um ramo pode ser **outra cadeia linear** com ponteiro para o ponto de bifurcação (hash da entrada pai), e o merge **uma entrada normal** na cadeia de destino com um campo opcional `mergedFrom {ramo, hashDaCabeça}` (dois pais). O merge repete as mudanças do ramo sobre o destino com `baseVersion` = bifurcação; os conflitos são as `staleReasons` que já existem. **Hashes:** `canonicalize` omite campos `undefined`, logo entradas lineares existentes mantêm o mesmo hash (o `golden-hashes.test` vigia); só entradas novas levam o campo. **Impacto:** núcleo M (registo de ramos, verificação de cadeia a partir do ponto de bifurcação, repetição das mudanças); armazém/Postgres M (`branch_id`, versões por ramo); API e interface L (todas as rotas ganham ramo). **Risco:** desfazer e "versão" deixam de ser globais. **Recomendo** começar por "E se?" como ramo descartável (nunca se funde: adotar = repetir as mudanças no principal), que cobre o caso principal sem merge de dois pais.
+
+**4. Contexto do Project Atlas** (cada ponto precisa de decisão tua e do Claude 1 antes de código):
+- **Relações tipadas.** O vocabulário é dado do schema, e o contrato já trata `StateRelation.kind` como texto livre (0.3.0), por isso o CONTRATO não muda. `research@1` já tem `supersedes`, `challenges` (com `contradicts`), `supports`, `affects`. Acrescentar `tensions`, `blocks`, `reinforces`, `depends_on` é um `research@2` (cada um com os seus extremos, impacto e base; "tensão" separada de "contradição" por ser outro tipo). Só vale para projetos NOVOS até existir migração de schema (reservada, não implementada): M.
+- **Valores com validade no tempo.** O núcleo tem atributos `number` e `datetime`. Proposta: tipo de item `value` com `subject`, `amount`, `unit`, `validFrom`, `validTo`; os dois preços do exemplo são dois itens ativos de janelas que não se sobrepõem. Sobreposição de janelas no mesmo `subject` detetada POR CÓDIGO e mostrada como conflito. Os números e as datas só entram se o código os reencontrar na citação (analisador estrito; formatos `0,02` e `0.02` são o ponto frágil). M.
+- **Condição de risco atingida.** O modelo só extrai o limiar (`metric`, `operator`, `threshold`) e a observação (`metric`, `value`, `at`) com citações; "atingida" é função PURA do núcleo, resultado derivado e nunca gravado como afirmação do modelo. S-M.
+- **Aprovação de uma aresta.** Já temos o mecanismo: uma aresta é uma relação, proposta pelo modelo e aceite por uma pessoa (o `LogEntry` guarda `appliedBy` humano, política ou sistema). Proposta: o cálculo de impacto percorre SÓ arestas cujo `appliedBy` é humano e que não são `accept_provisional`; aresta só proposta, aceite por política ou provisória NÃO conta. Aresta criada por humano conta. O resultado diz quantas arestas ficaram de fora e quais. S-M.
+- **Itens derivados (contas).** O contrato exige uma citação por item; uma conta não tem frase própria. Proposta de desenho: item `derived` com `inputs` (relação `derived_from`, hoje só vai para `note`/`source`: pede alargar) e `formula` numa gramática mínima avaliada POR CÓDIGO (sem `eval`); o resultado nunca vem do modelo. A "evidência" é herdada: as citações das entradas, cada uma aprovada por uma pessoa. A regra do contrato passaria a "citação própria OU `derived` com todas as entradas aprovadas e citadas", e cada entrada é um alvo tocado pelo item, logo mudar uma entrada torna a conta obsoleta pelo mecanismo `stale` que já existe. **[C1]** isto pede mudança em `checkProposalInvariants` e em `ProposalView` (campo `derivedFrom`). M-L.
+
+**Ordem que sugiro para o 0.6.0:** (1) arquivar e corrigir (S-M, sem schema novo); (2) substituir + arquivar por desaparecimento da frase; (3) só depois, o que mexe no schema (`research@2`: relações, valores com validade, derivados). Ramos/merge ficam depois de tudo.
+
+## 12. Rodada 6 (contrato 0.6.0): arquivar e corrigir. CRITÉRIOS (antes do código)
+Estado: **implementado e testado no shim** (ver §12.6). Os critérios abaixo são os originais; onde §12.5 e §12.6 os alteram, valem estes.
+Cada critério abaixo vira pelo menos um teste que falha se a regra for violada. **[C1]** = precisa de resposta do Claude 1 no contrato.
+
+### 12.1 Arquivar (`archive`)
+- **A1** Item existente e não aposentado → fica `retired` no estado, sai da lista ativa, continua no histórico e na leitura com `includeArchived`. UMA entrada no log.
+- **A2** *[C1, proposta minha]* Arquivar aposenta TAMBÉM, na mesma entrada, as relações ativas que tocam o item. Invariante: nunca há relação ativa com um extremo aposentado. Sem isto o grafo ficaria com arestas penduradas.
+- **A3** Item inexistente → `not_found` (404); item já aposentado (arquivado OU substituído) → `already_archived` (409). Nada se escreve (fontes, log, auditoria, versão do núcleo iguais).
+- **A4** *[C1]* motivo: opcional no pedido; sem ele a API grava um motivo fixo (o núcleo exige `reason` não vazio).
+- **A5** Desfazer repõe o item e as relações que o arquivar aposentou, numa entrada compensatória (o `compensate` do núcleo já inverte `retire`).
+- **A6** Propostas pendentes que tocam o item (atualização ou relação) ficam `stale` pelo mecanismo existente; aceitá-las dá `stale` (409).
+- **A7** Dois arquivos do MESMO item ao mesmo tempo: exatamente um passa, o outro `already_archived`; arquivar e corrigir o mesmo item ao mesmo tempo: o mesmo. Escritas contíguas (fila do projeto).
+- **A8** Repetir um arquivar já feito é erro `already_archived`, nunca sucesso silencioso.
+
+### 12.2 Corrigir (`correct`)
+- **B1** Um único change humano com `create_item` (novo id, MESMO tipo do antigo, estado inicial de criação humana: `claim`→`active`, `assumption`/`decision`→`adopted`, `question`→`open`) + `create_relation supersedes` (do NOVO para o ANTIGO) + `retire` do antigo (com a cascata das suas outras relações ativas, como em A2). UMA entrada no log.
+- **B2** NUNCA edita em silêncio: o `content` do item antigo nunca muda e o change não contém `update_item`. Teste lê as operações gravadas.
+- **B3** A citação nova é verificada POR CÓDIGO contra o texto da fonte do item antigo (o snapshot que a evidência dele cita). Não encontrada → `quote_not_found`; nada se escreve. Não há chamada ao modelo nem ao fornecedor (teste: modelo sem passos, qualquer chamada falha).
+- **B4** *[C1]* citação ambígua (mais de uma ocorrência): mesma regra da extração (aceita e marca ambígua?). Texto igual ao do antigo: recusado como `invalid_request`/`no_change`?
+- **B5** O item novo nasce com suporte `unchecked` (ninguém verificou que a citação sustenta o texto novo, só que existe), como o `accept_edited` do núcleo; a vista diz isso.
+- **B6** "Substituído" = aposentado COM relação `supersedes` ativa a apontar para ele; "arquivado" = aposentado SEM ela. Derivado na vista, nunca guardado; desaparece com o desfazer.
+- **B7** Desfazer repõe o antigo e as relações, aposenta o novo e a relação `supersedes`, numa entrada; conflito (algo tocou o novo ou o antigo depois) → `conflict` (409), nada se escreve.
+- **B8** Item inexistente → `not_found`; antigo já aposentado → `already_archived`; texto vazio → `invalid_request`.
+- **B9** *[C1]* corrigir cita sempre o snapshot da fonte DO ITEM; citar uma versão mais recente da fonte fica para a rodada de "substituir" (não há `sourceId` no pedido, salvo decisão contrária).
+
+### 12.3 Transversais
+- **C1** *[C1]* a pilha de desfazer passa a incluir as entradas humanas `archive`/`correct` (hoje só as aceites de agente). Proposta: uma só pilha por versão do log; `capture_source` não é desfazível e é ignorada na escolha do topo (toca só a fonte nova, nunca conflita).
+- **C2** `canUndo` e o alvo do desfazer coerentes com C1; entrada desfeita aparece como desfeita no histórico.
+- **C3** *[C1]* ações de auditoria novas (`archive_item`, `correct_item`) no enum do contrato; cadeia de hashes da auditoria e do núcleo continuam a verificar.
+- **C4** Todas as respostas validadas por `ResponseSchemas`; nenhuma rota chama o fornecedor.
+- **C5** *[C1]* a vista de item leva `archived`/`replacedBy`/`replaces` (derivados)? e a lista de estado aceita `includeArchived`?
+- **C6** Reparos da rodada 5 (FEITOS e testados): igualdade `TEXT_KIND.hashOf` = `putContent` (guarda + teste com NFD, CRLF, BOM, emoji, 5000 caracteres; se discordarem: 500 `internal`, nada escrito); `listSources` por ordem de captura e `saveSource` com índice único `(previousSourceId, contentHash, name)` no armazém, ambos na suíte de conformidade que o Postgres 1b tem de passar. **O Postgres 1b ainda não existe**: o que fica provado é o contrato do armazém, não o SQL.
+- **C7** Mutações previstas: arquivar sem cascata; corrigir como `update_item`; sem a relação `supersedes`; relação ao contrário; citação não verificada; antigo não aposentado; desfazer que não repõe; `already_archived` engolido; `not_found` como 500; fora da fila; suporte `full` em vez de `unchecked`; fornecedor chamado.
+
+### 12.4 Perguntas ao Claude 1 (o contrato 0.6.0 tem de as responder)
+1. Rotas, corpos e respostas de `archive` e `correct`, e o HTTP de `quote_not_found` (400 ou 422?) e `already_archived` (409).
+2. A2 (cascata de relações) e A4 (motivo opcional).
+3. B4 (ambígua, texto igual) e B9 (sem `sourceId`).
+4. C1/C2/C3/C5 (pilha, estado desfeito, ações de auditoria, campos da vista).
+5. Corrigir o `package.json` do contrato: diz **0.2.1** mas `CONTRACT_VERSION` diz 0.5.0 (e o pedido pede 0.6.0). Cópia do contrato é só dele; eu não o altero.
+6. Fixture `captureSource.source` sem `version` (rodada 5, ponto 1).
+
+### 12.5 Respostas do Claude 1 (2026-12-02) e o que mudou nos critérios
+Confirmados por ele: cascata de relações ao arquivar (numa só entrada; o `undo` repõe item e relações), suporte `unchecked` no item corrigido, pilha de desfazer com arquivar/corrigir e sem `capture_source`, "arquivado"/"substituído" derivados.
+O contrato 0.6.0 fixa (segundo o texto dele; **o zip do contrato ainda não me chegou**): `POST /projects/:p/items/:i/archive` (corpo `{}`) e `POST .../items/:i/correction` (corpo `{ text }`, 1–5000 aparado); resposta 200 `ItemChangeResponse {itemId, newItemId|null, retiredRelationIds[], log}`; item inexistente 404 `not_found`; item já retirado 409 `not_allowed` + `block: already_archived`; texto igual ao atual depois de normalizar 409 `not_allowed` + `block: no_change`; texto vazio ou longo 400 `invalid_request`; `StateItem.canArchive/canCorrect` (a API devolve sempre), `StateView.retired` (`RetiredItem`), ações `archive_item` e `correct_item`.
+**Alterações aos meus critérios:**
+- **`quote_not_found` sai** (B3 e B8): corrigir NÃO leva citação nova. O item novo herda as referências de evidência do antigo (o snapshot da fonte não mudou), com suporte `unchecked`; nenhuma chamada ao modelo.
+- **B4** resolvido: texto igual depois de normalizar → 409 `no_change`; não há citação ambígua. **B9** deixa de existir.
+- **A3/B8** passam a usar os códigos do contrato (`not_allowed` com `block`), não `already_archived` como código de erro.
+- **Corrigir não move relações:** o antigo é retirado COM as suas relações (como arquivar) e `retiredRelationIds` devolve-as; a pessoa volta a ligar o item novo. Concordo com a proposta dele.
+- **Ids únicos em `state.items`:** garantido por construção (o estado é um `Map` por id e `create_item` com id existente é `item_exists`, também dentro do mesmo change). O teste do caso "dois `create_item` com o mesmo id no mesmo change" ainda não existe: entra nesta rodada.
+
+### 12.6 Rodada 6, parte 2: o que foi feito e decidido
+Todos os critérios A1–A8, B1–B9 (com as alterações de §12.5), C1–C7 têm teste em `packages/api/test/archive.test.ts` (27 testes) e na sequência HTTP real de `main.test.ts`. Mutações: ver relatório.
+Decisões minhas (**[C1]** = o Claude 1 deve confirmar):
+1. **`supersedes` emitida não é retirada na cascata.** Sem isto, corrigir um item já corrigido apagava o registo de que o primeiro foi substituído (mostrava «arquivado»). Exceção explícita à invariante «sem relação ativa com extremo aposentado». [C1]
+2. **`state.relations` esconde arestas com extremo aposentado** (inclui a `supersedes`); a substituição aparece em `retired[].supersededBy`. [C1]
+3. **Itens criados por mudança desfeita não aparecem em `retired`.** [C1]
+4. **Provisório sem evidência → `canCorrect` recusa (`core_refused`)**; arquivar continua permitido. [C1]
+5. **Motivos fixos** («Arquivado pela pessoa», «Corrigido pela pessoa: substituído por um item novo»): o contrato não tem campo de motivo.
+6. **`retired` sempre devolvido** (também `[]`). A fixture `captureSource.source` não tem `version`, a API devolve sempre. [C1]
+7. **Recusa do núcleo numa mudança humana** → 409 `not_allowed/core_refused`, nunca 500.
+8. **Conflito honesto na pilha:** depois de arquivar e desfazer um item, desfazer a aceitação antiga da relação que o tocava dá conflito (o núcleo vê alvos tocados depois). `canUndo` fica false. Pode surpreender na interface; a alternativa seria o núcleo tratar pares arquivar+desfazer como neutros (decisão do núcleo, não tomada).
+9. **Ids únicos:** teste novo em `core/test/validate.test.ts` (mesmo id duas vezes no mesmo change → `item_exists`/`relation_exists`).
+**Não provado:** vitest real nesta parte; Postgres 1b (não existe); integração com o front; Windows.
+
+## 13. Rodada 7 (contrato 0.7.0): voltar no tempo
+Critérios T1–T10 do Claude 1 (`criterios-voltar-no-tempo.md`) implementados; testes em `packages/api/test/timetravel.test.ts` (13) e na sequência HTTP real de `main.test.ts`.
+
+### 13.1 Resposta à pergunta 5: o núcleo guarda o suficiente para `removed.reason`?
+**Sim, sem estado novo.** `archived` e `superseded` saem do estado reconstruído em B (retirado + relação `supersedes` ativa a apontar para ele ⇒ `superseded` com `supersededBy`; senão `archived`). `undone` vem da AUDITORIA da API (a entrada `undo` guarda em `targetId` o `changeId` desfeito), não do núcleo: o núcleo só tem a entrada compensatória. Isso basta porque `at` é o seq da auditoria. **Consequência:** o Postgres 1b tem de guardar a auditoria com `coreVersion` e `targetId` (já faz parte do contrato do armazém); sem a auditoria não há «desfeito».
+
+### 13.2 Decisões minhas ([C1] = Claude 1 confirma)
+1. **`at` = seq da auditoria**, não versão do núcleo (é o que a interface vê no histórico). A versão do núcleo sai da maior `coreVersion` até N. [C1]
+2. **`headHash` do estado passado** = hash da entrada do núcleo nessa versão (null no início). Anda também na captura de fonte (a fonte é uma entrada do núcleo, invisível na vista); por isso a propriedade `changesState=false ⇒ igual` compara itens/relações/retirados, não `headHash`. [C1]
+3. **Item alterado no sítio** (mesmo id, texto diferente) não é representável no diff (`added/removed` por id). A API não produz isso (corrigir cria item novo); o diff só garante a propriedade «aplicar o diff a A dá B» para históricos feitos pela API. Se o research@2 trouxer `update_item` aceite, o contrato precisa de `changed`. [C1]
+4. **Validação estrita:** `at`, `from`, `to` só dígitos (até 15); `?at=` vazio, `1.5`, `1e2`, ` 2`, `-1` e parâmetros a mais → 400; nunca 500. Ordem em `/diff`: inválido ou `from >= to` → 400, depois `to` além da cabeça → 404.
+5. **Sem cache** (reconstrução O(versão) por pedido). Aceitável até ~milhares de entradas; o cache fica para quando medirmos. Cache seria seguro porque as entradas passadas são imutáveis.
+6. **Escrita do núcleo fora da API** é invisível no passado até à entrada auditada seguinte (ver INVARIANTS).
+**Não provado:** vitest real; Postgres; carga (reconstrução em histórico longo); front.
+
+## 14. Rodada 8: adaptador Ollama (modelo local) na porta do modelo
+Pedido do Claude 1 (critérios O1–O10, escritos por ele antes do código). Só mais um adaptador da `ModelPort`, ao lado do Kimi; sem dependências novas; sem tocar no núcleo, no pipeline nem no contrato.
+
+### 14.1 Critérios → onde está o teste (`packages/ai/test/ollama-adapter.test.ts`, 51 testes)
+- **O1** suíte de contrato da porta (`contract.ts`) contra o adaptador com um «servidor Ollama» que segue o roteiro (e um teste a provar que esse servidor discrimina).
+- **O2** corpo real enviado ao transporte falso: `POST {host}/api/chat`, `model`, system + mensagens, `stream:false`, `format` = schema, `options` {temperature, seed, num_predict}; sem `authorization`.
+- **O3** o JSON sai como veio, também quando não obedece ao schema; não-JSON (cerca de código, texto à volta, vazio) → `provider_error` não retentável, sem repetir.
+- **O4** um teste por linha: recusada, 404, 500 (repete com espera crescente), tempo esgotado, 400 (+ rede, 401/403/413/422, 204).
+- **O5** abort: já abortado (transporte não chamado), a meio (com limite de tempo no teste), durante a espera entre tentativas, e depois da resposta.
+- **O6** contagens do Ollama; sem elas, estimadas POR CIMA, `estimated:true`, nunca 0 (também com 0, negativos, NaN e texto), cada contagem em falta estimada à parte.
+- **O7** um segredo plantado no system, na mensagem, no schema, na resposta e no corpo de erro nunca aparece em nenhuma mensagem de erro (9 caminhos de erro).
+- **O8** só importa `@sift/core`, `../ports` e `./kimi`; não lê `process` nem faz `fetch`; `package.json` com as mesmas dependências; o teste de arquitetura de `ai` continua a passar.
+- **O9** só `127.0.0.1`, `localhost`, `[::1]` sem opt-in; outra máquina exige `OLLAMA_ALLOW_REMOTE=1` (exatamente «1»); construir à mão não contorna; também recusa `localhost.evil.com`, `127.0.0.1.evil.com`, `0.0.0.0`, credenciais, caminho, esquema que não seja http(s).
+- **O10** 28 mutações, todas mortas (lista no relatório).
+
+### 14.2 Decisões minhas ([C1] = Claude 1 confirma)
+1. **Exportação por subcaminho, não por `index.ts`.** `@sift/ai/adapters/ollama` (como o Kimi). Exportar o adaptador pelo `index.ts` faria todo o consumidor de `@sift/ai` carregar código de rede/ambiente, contra a fronteira do pacote. Pedido dizia «exportar em `index.ts`». [C1]
+2. **Texto que não é JSON é ERRO** (o pedido manda), ao contrário do Kimi, que o devolve como string. O pipeline recebe `provider_error` em vez de `schema_invalid`: o eval mostrará estes casos como falhas de fornecedor, não de schema. Se quiseres a mesma contagem que no Kimi, muda-se numa linha. [C1]
+3. **Custo 0 por ser local** (`LOCAL_PRICES` em `cost.ts`). Não é «sem teto»: `CostGuard` continua a exigir `maxUsd` e `maxTotalTokens` e o teto de TOKENS corta (testado). O de dólares nunca dispara com preço 0.
+4. **Schema também no texto do system** (a doc do Ollama recomenda ancorar a resposta), além do `format`. O pedido do Claude 1 não o pedia; por isso o system enviado COMEÇA pelo original e tem o schema a seguir.
+5. **Tempo limite por omissão 300 s e 2 tentativas** (modelos locais são lentos; 3×120 s do Kimi seria demais).
+6. **`prompt_eval_count`/`eval_count` = 0 contam como «não informado»** e são estimados: o Ollama dá 0 ou omite a de entrada quando o prompt veio do cache (comportamento que conheço mas NÃO confirmei na documentação), e o custo nunca pode ser 0.
+7. **404 = «modelo não instalado»** mas a mensagem diz também «ou o endereço não é um servidor Ollama», porque o 404 pode ter as duas causas.
+8. **Contrato**: `runModelPortContract` ganhou o parâmetro `unscriptedCode` (um servidor real não tem «roteiro»: recusa o pedido não previsto com `provider_error`, os modelos de teste com `no_response`). Os modelos de teste não mudam.
+9. **Sem `onRaw` / gravação de respostas** (o Kimi tem, para repetir offline): fora de âmbito; se o eval local o quiser, é outra rodada.
+
+### 14.3 NÃO confirmado
+- A forma do corpo de erro do Ollama e o 404 de modelo inexistente em `/api/chat` (a documentação não define respostas de erro): tratei por ESTADO HTTP e nunca leio o texto do erro.
+- Que o `format` com schema seja aceite por TODOS os modelos/versões do Ollama (é recente; modelos «thinking» podem pôr o texto em `message.thinking` e deixar `content` vazio, o que dá erro não retentável com `done_reason`).
+- Que o `fetch` do Node devolva `ECONNREFUSED` em `error.cause.code` no Windows do Osvaldo (é assim no Node; não testado lá).
+- Nada foi corrido contra um Ollama real: só transporte falso. O eval contra o Ollama, se for feito, é EXPLORATÓRIO, não a corrida de aprovação, e não substitui nem escreve o relatório de aprovação do Kimi.
+
+### 14.4 Por decidir
+- Ligar `SIFT_MODEL=ollama` na API (`start.ts`/`loadConfig`): não pedido; fica para o Claude 1 decidir.
+- Qual modelo local usar e se vale a pena correr o eval exploratório (o Osvaldo tem de ter o Ollama instalado e o modelo descarregado).
+
+## 15. Rodada 8b: fechar o adaptador Ollama (critérios escritos ANTES do código)
+Pedido do Claude 1: duas correções e uma verificação, nada mais.
+- **C1 (corrige a decisão 2 de §14.2).** O adaptador NÃO julga o conteúdo: texto devolvido pelo modelo sai como string tal como veio (JSON válido, também em cerca de código como no Kimi, sai como JSON); quem rejeita é o pipeline. Só há erro se não houver texto nenhum: `message.content` ausente ou vazio/só espaços, com mensagem clara. Testes: (a) texto não-JSON devolvido sem erro e sem alterações; (b) vazio/ausente → erro claro; (c) o pipeline (`extractFromSource`) recusa esse texto (`schema_invalid`, nada entra, o verificador não é chamado). Mutação: voltar a lançar erro para não-JSON.
+- **C2 (verifica a decisão 3).** Custo 0 só quando o host é a própria máquina (`localhost`, `127.0.0.1`, `[::1]`). Qualquer outro host: o custo NÃO é 0 — `OllamaModel.prices()` lança «custo desconhecido» se não houver tabela de preços explícita (`OllamaConfig.prices`), e `describe().costUsd` é `null` (desconhecido). Testes: loopback → 0 nos três nomes; remoto (`10.0.0.5`, um domínio, `localhost.evil.com`, `127.0.0.1.evil.com`) → desconhecido; remoto com tabela explícita → essa tabela. Mutações: aceitar por `includes('localhost')`; esquecer `[::1]`; remoto com custo 0.
+- **C3 (não muda).** Nada em `packages/core`; sem dependências novas; o texto da fonte só vai para o host configurado (loopback por omissão); sem chaves em ficheiros; `SIFT_MODEL=ollama` e o modelo local continuam POR DECIDIR (não ligados).
+

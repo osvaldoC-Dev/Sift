@@ -64,6 +64,19 @@ describe('validateChange: estrutura', () => {
     });
   }
 
+  it('ids únicos: dois create_item (ou duas relações) com o mesmo id no MESMO change são recusados', () => {
+    const two = [
+      createItem({ id: 'dup', type: 'alpha', status: 'final', content: 'um' }),
+      createItem({ id: 'dup', type: 'alpha', status: 'final', content: 'dois' }),
+    ];
+    expect(codes(two)).toContain('item_exists');
+    const rels = [
+      createRelation({ id: 'rdup', type: 'backs', from: 'a1', to: 'a2' }),
+      createRelation({ id: 'rdup', type: 'backs', from: 'a2', to: 'a1' }),
+    ];
+    expect(codes(rels)).toContain('relation_exists');
+  });
+
   it('reinstate de item aposentado é válido', () => {
     expect(codes([retire({ item: 'r1', retired: false })])).toHaveLength(0);
   });

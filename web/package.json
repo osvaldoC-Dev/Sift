@@ -1,0 +1,34 @@
+{
+  "name": "sift-web",
+  "version": "0.23.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build:demo": "vite build -c vite.demo.config.ts && python3 demo/inline.py dist-demo"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@sift/contract": "file:../packages/contract",
+    "lucide-react": "^1.80.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.4.0",
+    "@testing-library/react": "^16.0.0",
+    "@testing-library/user-event": "^14.5.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "jsdom": "^25.0.0",
+    "typescript": "^5.5.0",
+    "vite": "^5.4.0",
+    "vitest": "^3.2.0"
+  }
+}
