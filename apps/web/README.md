@@ -4,6 +4,12 @@ Uma página em branco (como Obsidian/Notion). O Sift só aparece depois de escre
 o texto fica só de leitura, as propostas surgem no painel à direita e cada citação acende-se no próprio texto.
 Selo de traço contínuo = confirmado por código; tracejado = opinião do modelo. A UI nunca calcula elegibilidade: só lê `canAccept/canReject/canBatchAccept`.
 
+## 0.24.0 — Menu ao escrever `[[`
+- Ao escrever `[[` no editor abre-se uma lista das páginas da barra lateral (só a versão mais recente de cada uma; a que estás a versionar não aparece). Filtra sem maiúsculas nem acentos: primeiro as que começam pelo que escreveste, depois as que o contêm (máx. 8).
+- Escolher (Enter, Tab, clique) escreve `[[Nome]]` com o cursor depois de `]]` e sem duplicar `]]`. Insere o nome mais curto que não é ambíguo; se há duas páginas com o mesmo último segmento, leva a pasta (`[[Vendas/Plano]]`). Nunca fecha `]]` sozinho; Esc fecha e deixa o texto.
+- Não abre em código (em linha ou bloco), com `|`, `#`, `^` na pesquisa, em `\[[` nem em `![[`. Só um menu de cada vez (com `[[` aberto, o «/» não abre o dos blocos).
+- Só ajuda a escrever: o resultado é a mesma sintaxe da 0.21.0. Critérios em `docs/CRITERIOS-MENU-LIGACOES.md`. 280 testes; 17 mutações apanhadas.
+
 ## 0.23.0 — Botões e menu «/» com cara própria
 - «Capturar» passa a **«Guardar página»** e «Extrair propostas» a **«Propor»**. Sem ícone de faíscas e sem azul: botão neutro (cor do texto sobre o fundo). Só há um «Propor» visível: o do painel; o do topo só aparece com o painel fechado.
 - Menu «/»: **Secção / Subsecção / Detalhe** (os `#`, `##`, `###` de sempre) e **Nota** (`> 💡`). Grupos: Estrutura · Listas · Citar · **Para o Sift** · Inserir · Ações. «titulo», «heading» e «chamada» continuam a achar.

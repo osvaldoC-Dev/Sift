@@ -51,7 +51,9 @@ export function Page({ s, draft, onDraft, sidebarOpen, panelOpen, onToggleSideba
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
   const np = useNotepad({ bodyRef, text: draft.text, setText: (text) => onDraft({ ...draft, text }), title: nameFor(draft), notify: s.notify });
-  const bt = useBlockTools({ np, bodyRef, text: draft.text, openFile: () => fileRef.current?.click(), disabled: capturing });
+  const pages = useMemo<PageRef[]>(() => latestPages(s.sourceOrder.flatMap((id) => { const x = s.sources[id]; return x ? [{ id: x.id, name: x.name, text: x.text, ...(x.previousSourceId ? { previousSourceId: x.previousSourceId } : {}) }] : []; })), [s.sources, s.sourceOrder]);
+  const excludeIds = useMemo(() => (draft.previous ? [draft.previous] : []), [draft.previous]);
+  const bt = useBlockTools({ np, bodyRef, text: draft.text, openFile: () => fileRef.current?.click(), disabled: capturing, pages, excludeIds });
 
   // O campo de texto cresce com o conteúdo: a página não tem barra de rolagem própria.
   useEffect(() => {
@@ -69,7 +71,6 @@ export function Page({ s, draft, onDraft, sidebarOpen, panelOpen, onToggleSideba
   const lines = useMemo(() => (source ? layoutMarkdown(source.text, ranges) : []), [source, ranges.map((r) => `${r.id}:${r.start}:${r.end}`).join("|")]);
 
   // Ligações [[…]] e backlinks: usam os textos que a app já tem das páginas da barra lateral (últimas versões). Só leitura.
-  const pages = useMemo<PageRef[]>(() => latestPages(s.sourceOrder.flatMap((id) => { const x = s.sources[id]; return x ? [{ id: x.id, name: x.name, text: x.text, ...(x.previousSourceId ? { previousSourceId: x.previousSourceId } : {}) }] : []; })), [s.sources, s.sourceOrder]);
   const here = useMemo<PageRef | null>(() => (source ? { id: source.id, name: source.name, text: source.text, ...(source.previousSourceId ? { previousSourceId: source.previousSourceId } : {}) } : null), [source]);
   const backs = useMemo(() => (here ? backlinksFor(here, pages) : []), [here, pages]);
   /** Criar a página que falta só abre um rascunho com esse nome. Nada se guarda sozinho, e um rascunho por guardar nunca é substituído. */

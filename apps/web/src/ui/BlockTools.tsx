@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Bold, CircleHelp, Gavel, Layers, Pin, Clock, Code, Copy, Download, FileUp, GripVertical, Hash, Heading1, Heading2, Heading3, Info, Italic, Link2, List, ListChecks, ListOrdered, Minus, Plus, Quote, Replace, Search, Trash2, Type } from "lucide-react";
 import { ACTION_ITEMS, BLOCKS, applyBlock, applyMark, isBlockId, deleteLine, duplicateLine, filterItems, moveLine, moveLineToGap, plusBelow, slashContext, splitBlock, toggleWrap, wrapLink, type BlockEdit, type BlockKind, type MenuItem, type Wrap } from "../state/blocks";
+import { applyLinkChoice, linkContext, linkOptions, type PageRef } from "../state/wikilinks";
 import { MAX_BLOCK_LINES, measure, type Geo } from "../state/blockGeometry";
 import { stamp } from "../state/editorOps";
 import type { Notepad } from "./Notepad";
@@ -18,9 +19,9 @@ const ICON: Record<string, ReactNode> = {
   date: <Clock size={16} />, find: <Search size={16} />, replace: <Replace size={16} />, goto: <Hash size={16} />, open: <FileUp size={16} />, save: <Download size={16} />,
 };
 
-interface Props { np: Notepad; bodyRef: React.RefObject<HTMLTextAreaElement | null>; text: string; openFile: () => void; disabled: boolean }
+interface Props { np: Notepad; bodyRef: React.RefObject<HTMLTextAreaElement | null>; text: string; openFile: () => void; disabled: boolean; /** páginas (versões mais recentes) para o menu «[[» */ pages?: readonly PageRef[]; /** ids que não se oferecem (a página que se está a versionar) */ excludeIds?: readonly string[] }
 
-export function useBlockTools({ np, bodyRef, text, openFile, disabled }: Props) {
+export function useBlockTools({ np, bodyRef, text, openFile, disabled, pages = [], excludeIds = [] }: Props) {
   const [geo, setGeo] = useState<Geo | null>(null);
   const [tick, setTick] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
@@ -35,15 +36,18 @@ export function useBlockTools({ np, bodyRef, text, openFile, disabled }: Props) 
   const enabled = !disabled && lineCount <= MAX_BLOCK_LINES;
 
   const slash = useMemo(() => (np.sel.start === np.sel.end ? slashContext(text, np.sel.start) : null), [text, np.sel.start, np.sel.end]);
-  const slashKey = slash ? `${slash.line}:${slash.start}` : null;
-  const slashOpen = enabled && slash !== null && dismissed !== slashKey;
-  const items = useMemo(() => (slash ? filterItems(slash.query) : []), [slash]);
+  const lk = useMemo(() => (np.sel.start === np.sel.end ? linkContext(text, np.sel.start) : null), [text, np.sel.start, np.sel.end]);
+  const lkItems = useMemo<MenuItem[]>(() => (lk ? linkOptions(lk.query, pages, excludeIds).map((o) => ({ id: `pg:${o.id}`, label: o.name, hint: o.folder ?? undefined, keywords: o.insert, group: "Páginas" as const })) : []), [lk, pages, excludeIds]);
+  const lkInsert = useMemo(() => new Map((lk ? linkOptions(lk.query, pages, excludeIds) : []).map((o) => [`pg:${o.id}`, o.insert])), [lk, pages, excludeIds]);
+  const slashKey = lk ? `l:${lk.start}` : slash ? `${slash.line}:${slash.start}` : null;
+  const slashOpen = enabled && (lk !== null || slash !== null) && dismissed !== slashKey;
+  const items = useMemo(() => (lk ? lkItems : slash ? filterItems(slash.query) : []), [lk, lkItems, slash]);
   const hasSel = np.sel.end > np.sel.start;
 
   // o foco pode ter sido posto antes de os eventos de foco chegarem (por exemplo ao abrir a página): confirma quando a seleção muda
   useEffect(() => { setFocused(document.activeElement === bodyRef.current); }, [np.sel.start, np.sel.end, bodyRef]);
   useEffect(() => { if (slashKey === null) setDismissed(null); }, [slashKey]);
-  useEffect(() => { setIdx(0); }, [slash?.query, slashKey]);
+  useEffect(() => { setIdx(0); }, [slash?.query, lk?.query, slashKey]);
 
   // medidas das linhas: só quando muda o texto, o tamanho ou a largura
   useLayoutEffect(() => {
@@ -63,15 +67,22 @@ export function useBlockTools({ np, bodyRef, text, openFile, disabled }: Props) 
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el || !enabled || (!slashOpen && !hasSel)) { setPoints((p) => (p.slash || p.sel ? {} : p)); return; }
-    const offs = [slash ? slash.start : 0, np.sel.start];
+    const offs = [lk ? lk.start : slash ? slash.start : 0, np.sel.start];
     const g = measure(el, text, offs);
     setPoints({ slash: slashOpen ? g.points[0] : undefined, sel: hasSel ? g.points[1] : undefined });
-  }, [text, slashOpen, hasSel, slash, np.sel.start, enabled, np.prefs.zoom, np.prefs.wrap, tick, bodyRef]);
+  }, [text, slashOpen, hasSel, slash, lk, np.sel.start, enabled, np.prefs.zoom, np.prefs.wrap, tick, bodyRef]);
 
   const lineAt = (caret: number) => text.slice(0, caret).split("\n").length - 1;
   const put = (e: BlockEdit | null) => { if (e) np.apply(e.text, e.start, e.end); };
 
   const pick = (it: MenuItem) => {
+    if (lk) {
+      const insert = lkInsert.get(it.id);
+      if (insert === undefined) return;
+      const r = applyLinkChoice(text, lk, np.sel.start, insert);
+      np.apply(r.text, r.caret, r.caret);
+      return;
+    }
     if (!slash) return;
     const cut = { start: slash.start, end: slash.start + 1 + slash.query.length };
     const without = text.slice(0, cut.start) + text.slice(cut.end);
@@ -198,9 +209,10 @@ export function useBlockTools({ np, bodyRef, text, openFile, disabled }: Props) 
           </BlockMenu>
         );
       })()}
-      {geo && slashOpen && slash && points.slash && (
+      {geo && slashOpen && (lk || slash) && points.slash && (
         <SlashMenu items={items} idx={Math.min(idx, Math.max(0, items.length - 1))} setIdx={setIdx} onPick={pick} onClose={() => setDismissed(slashKey)}
-          top={top0(slash.line) + points.slash.top - top0(slash.line) + lh + 4} left={Math.max(0, points.slash.left)} />
+          label={lk ? "Páginas" : "Blocos e ações"} empty={lk ? "Sem páginas com esse nome" : "Sem resultados"}
+          top={points.slash.top + lh + 4} left={Math.max(0, points.slash.left)} />
       )}
       {geo && hasSel && focused && !slashOpen && !drag && points.sel && (
         <div className="blk-bubble" role="toolbar" aria-label="Formatar o texto selecionado" style={{ top: Math.max(0, points.sel.top - 40), left: Math.max(0, points.sel.left) }} onMouseDown={(e) => e.preventDefault()}>
@@ -235,14 +247,14 @@ function BlockMenu({ top, onClose, label, children }: { top: number; onClose: ()
   return <div ref={ref} className="blk-menu" role="menu" aria-label={label} style={{ top, left: 0 }} onKeyDown={onKey}>{children}<div className="blk-foot"><span>Fechar menu</span><kbd>esc</kbd></div></div>;
 }
 
-function SlashMenu({ items, idx, setIdx, onPick, onClose, top, left }: { items: MenuItem[]; idx: number; setIdx: (i: number) => void; onPick: (i: MenuItem) => void; onClose: () => void; top: number; left: number }) {
+function SlashMenu({ items, idx, setIdx, onPick, onClose, top, left, label, empty }: { label: string; empty: string; items: MenuItem[]; idx: number; setIdx: (i: number) => void; onPick: (i: MenuItem) => void; onClose: () => void; top: number; left: number }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useEffect(() => { ref.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" }); }, [idx]);
   let last = "";
   return (
     <div className="blk-menu" ref={ref} style={{ top, left }} onMouseDown={(e) => e.preventDefault()}>
-      <div role="listbox" aria-label="Blocos e ações" id="blk-listbox">
-        {items.length === 0 && <div className="blk-empty" role="status">Sem resultados</div>}
+      <div role="listbox" aria-label={label} id="blk-listbox">
+        {items.length === 0 && <div className="blk-empty" role="status">{empty}</div>}
         {items.map((it, i) => {
           const head = it.group !== last ? it.group : null;
           last = it.group;

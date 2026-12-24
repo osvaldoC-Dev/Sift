@@ -55,7 +55,7 @@ export function slashContext(text: string, caret: number): SlashContext | null {
   return { line: before.slice(0, ls).split("\n").length - 1, start: caret - m[1]!.length - 1, query: m[1]! };
 }
 
-export interface MenuItem { id: string; label: string; hint?: string; keywords: string; group: BlockGroup | "Para o Sift" | "Inserir" | "Ações" }
+export interface MenuItem { id: string; label: string; hint?: string; keywords: string; group: BlockGroup | "Para o Sift" | "Inserir" | "Ações" | "Páginas" }
 export const ACTION_ITEMS: readonly MenuItem[] = [
   { id: "date", label: "Data e hora", hint: "F5", keywords: "data hora hoje date time agora", group: "Inserir" },
   { id: "find", label: "Localizar", hint: "Ctrl+F", keywords: "localizar procurar find search", group: "Ações" },

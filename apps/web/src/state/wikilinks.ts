@@ -122,3 +122,54 @@ export function backlinksFor(page: PageRef, pages: readonly PageRef[]): Backlink
   }
   return out.sort((a, b) => a.from.name.localeCompare(b.from.name));
 }
+
+/* ───── menu ao escrever «[[» (só ajuda a escrever; o resultado é texto simples) ───── */
+
+export interface LinkContext { /** índice do primeiro «[» */ start: number; query: string }
+const FENCE = /^\s{0,3}(```|~~~)/;
+/** O cursor está logo a seguir a «[[pesquisa» (sem [ ] | # ^), fora de código e sem escape? */
+export function linkContext(text: string, caret: number): LinkContext | null {
+  if (caret < 0 || caret > text.length) return null;
+  const before = text.slice(0, caret);
+  const ls = before.lastIndexOf("\n") + 1;
+  let fence = false;
+  if (ls > 0) for (const ln of before.slice(0, ls - 1).split("\n")) if (FENCE.test(ln)) fence = !fence;
+  const line = before.slice(ls);
+  if (fence || FENCE.test(line)) return null;
+  const m = /\[\[([^[\]|#^\n]*)$/.exec(line);
+  if (!m) return null;
+  const i = m.index;
+  if (i > 0 && (line[i - 1] === "\\" || line[i - 1] === "!")) return null;
+  if (((line.slice(0, i).match(/`/g) ?? []).length) % 2 === 1) return null;
+  return { start: ls + i, query: m[1]! };
+}
+
+export interface LinkOption { id: string; /** o que se escreve entre [[ e ]] */ insert: string; name: string; folder: string | null }
+const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+/** Páginas (já só as versões mais recentes) que combinam com a pesquisa: primeiro as que começam, depois as que contêm; no máximo `max`. */
+export function linkOptions(query: string, pages: readonly PageRef[], excludeIds: readonly string[] = [], max = 8): LinkOption[] {
+  const q = plain(query.trim());
+  const lasts = new Map<string, number>();
+  for (const p of pages) { const k = norm(lastSegment(p.name)); lasts.set(k, (lasts.get(k) ?? 0) + 1); }
+  const ranked: { p: PageRef; rank: number }[] = [];
+  for (const p of pages) {
+    if (excludeIds.includes(p.id)) continue;
+    const full = plain(p.name), last = plain(lastSegment(p.name));
+    const rank = q === "" || full.startsWith(q) || last.startsWith(q) ? 0 : full.includes(q) ? 1 : -1;
+    if (rank >= 0) ranked.push({ p, rank });
+  }
+  ranked.sort((a, b) => a.rank - b.rank);
+  return ranked.slice(0, max).map(({ p }) => {
+    const last = lastSegment(p.name);
+    const folder = p.name.includes("/") ? p.name.slice(0, p.name.lastIndexOf("/")) : null;
+    return { id: p.id, insert: (lasts.get(norm(last)) ?? 0) === 1 ? last : p.name, name: last, folder };
+  });
+}
+
+/** Troca a pesquisa pelo nome e fecha com «]]» (sem duplicar); o cursor fica depois de «]]». */
+export function applyLinkChoice(text: string, ctx: LinkContext, caret: number, insert: string): { text: string; caret: number } {
+  const from = ctx.start + 2;
+  const rest = text.slice(caret);
+  const tail = rest.startsWith("]]") ? rest : `]]${rest}`;
+  return { text: text.slice(0, from) + insert + tail, caret: from + insert.length + 2 };
+}
