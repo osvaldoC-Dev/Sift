@@ -4,9 +4,9 @@
  */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createApi } from "../../packages/api/src/api";
-import { createDemoModel } from "../../packages/api/src/demo-model";
-import { createMemoryStore } from "../../packages/api/src/memory-store";
+import { createApi } from "../../api/src/api";
+import { createDemoModel } from "../../api/src/demo-model";
+import { createMemoryStore } from "../../api/src/memory-store";
 import { App } from "../src/ui/App";
 import { createClient, type HttpResponse, type Transport } from "../src/api/client";
 import "../src/styles.css";

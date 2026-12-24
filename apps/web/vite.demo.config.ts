@@ -2,7 +2,8 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 
-const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url));
+const src = (p: string) => fileURLToPath(new URL(`../../packages/${p}`, import.meta.url));
+const apiSrc = fileURLToPath(new URL("../api/src/index.ts", import.meta.url));
 
 // Build da demo autónoma: um só ficheiro JS clássico (abre com duplo clique, sem servidor).
 export default defineConfig({
@@ -14,7 +15,8 @@ export default defineConfig({
     dedupe: ["zod"],
     alias: [
       { find: /^@sift\/contract$/, replacement: src("contract/src/index.ts") },
-      ...["api", "core", "schemas", "ai"].map((n) => ({ find: new RegExp(`^@sift/${n}$`), replacement: src(`${n}/src/index.ts`) })),
+      { find: /^@sift\/api$/, replacement: apiSrc },
+      ...["core", "schemas", "ai"].map((n) => ({ find: new RegExp(`^@sift/${n}$`), replacement: src(`${n}/src/index.ts`) })),
     ],
   },
   build: { outDir: "../dist-demo", emptyOutDir: true, cssCodeSplit: false, rollupOptions: { output: { format: "iife", inlineDynamicImports: true, entryFileNames: "demo.js", assetFileNames: "demo.[ext]" } } },

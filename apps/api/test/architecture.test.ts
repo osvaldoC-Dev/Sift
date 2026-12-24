@@ -3,7 +3,8 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const dirOf = (pkg: string) => (pkg === 'api' ? join('apps', 'api') : join('packages', pkg));
 const files = (dir: string): string[] =>
   readdirSync(dir).flatMap((f) => {
     const p = join(dir, f);
@@ -12,7 +13,7 @@ const files = (dir: string): string[] =>
 const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 // caminhos sempre com '/', também no Windows (relative() devolve '\\' lá)
 const src = (pkg: string) =>
-  files(join(ROOT, pkg, 'src')).map((p) => ({ path: relative(ROOT, p).split('\\').join('/'), code: strip(readFileSync(p, 'utf8')) }));
+  files(join(ROOT, dirOf(pkg), 'src')).map((p) => ({ path: relative(ROOT, p).split('\\').join('/'), code: strip(readFileSync(p, 'utf8')) }));
 const importsOf = (code: string) => [...code.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]!);
 
 describe('fronteiras da API', () => {
