@@ -3,6 +3,7 @@
 Uma entrada por versão, mais recente primeiro. Cada versão tem uma tag git `vX.Y.Z`.
 
 ## Por registar
+- Postgres 1b, passo 2: esquema, migrações e privilégios em `packages/storage` (ainda não usado pela API).
 - Estrutura de pastas nova (`apps/`, `packages/storage`, `docs/` por papel).
 
 ## web 0.24.0
