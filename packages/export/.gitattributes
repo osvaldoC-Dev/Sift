@@ -1,0 +1,2 @@
+# Bytes exatos: nunca converter fins de linha (no Windows o git converteria).
+*.siftlog binary
